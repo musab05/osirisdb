@@ -1,6 +1,6 @@
 use crate::storage::{
-    BufferPool, CheckpointManager, FileRegistry, LogManager, RecoveryEngine, StorageConfig,
-    error::StorageError,
+    BufferPool, CheckpointManager, FileRegistry, HeapFile, LogManager, RecoveryEngine,
+    StorageConfig, error::StorageError,
 };
 use std::{
     fs::{remove_file, write},
@@ -39,11 +39,37 @@ pub struct Storage {
     /// Must exist before `Storage::new` is called.
     data_dir: PathBuf,
 
+    /// Engiene-level configuration (page_size, buffer pool frames, etc).
+    ///
+    /// Loaded from `osirisdb.conf` in `data_dir` or caller-supplied via
+    /// [`Storage::with_config`].
     config: StorageConfig,
 
+    /// Central register of open data files, keyed by path.
+    ///
+    /// Shared (`Arc`) so the buffer pool and recovery engine can
+    /// resolve page addresses to file handles concurrently.
     file_registry: Arc<FileRegistry>,
+
+    /// Fixed-size in-memory page cache.
+    ///
+    /// All page reads and writes go through this pool.
+    /// Protected by `Mutex` because multiple threads may
+    /// pin, unpin or flush pages at the same time.
     buffer_pool: Arc<Mutex<BufferPool>>,
+
+    /// Optional write-ahead log (WAL) manager.
+    ///
+    /// `None` when the engine is opened without durability
+    /// (e.g. in lightweight test). When present, dirty pages
+    /// are logged here before being flushed to their data files.
     log_manager: Option<Arc<LogManager>>,
+
+    /// Optional checkpoint manager.
+    ///
+    /// Set via [`Storage::with_checkpoint_manager`] after construction.
+    /// On [`shutdown`](Storage::shutdown) it writes a final checkpoint
+    /// record so recovery can skip already-fushed pages.
     checkpoint_manager: Option<Arc<CheckpointManager>>,
 }
 
@@ -283,5 +309,23 @@ impl Storage {
             }
         }
         Ok(true)
+    }
+
+    pub fn open_registered_file(&self, path: &Path) -> Result<u32, StorageError> {
+        // Resolve or allocate the persistent file ID
+        let file_id = self.file_registry.register(path)?;
+
+        // Open (or create) the HeapFile on disk
+        let heap_file = HeapFile::open(path)?;
+
+        // Register in it the shared BufferPool
+        let mut bp = self
+            .buffer_pool
+            .lock()
+            .map_err(|_| StorageError::LockPoisoned("buffer_pool".to_string()))?;
+        bp.register_file(file_id, heap_file)?;
+
+        // Return its file ID
+        Ok(file_id)
     }
 }

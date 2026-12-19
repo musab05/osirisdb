@@ -581,14 +581,14 @@ fn test_file_registry_mapping_and_table_heap_integration() {
 
     // 1. Test FileRegistry mapping
     let registry = FileRegistry::new();
-    let users_id = registry.register(&users_path);
-    let orders_id = registry.register(&orders_path);
+    let users_id = registry.register(&users_path).unwrap();
+    let orders_id = registry.register(&orders_path).unwrap();
 
     assert_eq!(users_id, 1);
     assert_eq!(orders_id, 2);
 
     // Re-registering the same path returns the existing ID
-    assert_eq!(registry.register(&users_path), users_id);
+    assert_eq!(registry.register(&users_path).unwrap(), users_id);
     assert_eq!(registry.get_id(&users_path), Some(users_id));
     assert_eq!(registry.get_path(users_id), Some(users_path.clone()));
 

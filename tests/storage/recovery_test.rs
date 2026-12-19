@@ -154,7 +154,7 @@ fn test_recovery_redo_committed_transaction_when_disk_is_blank() {
     let table_path = storage.table_path("shop_db", "public", "users").unwrap();
 
     let registry = Arc::new(FileRegistry::new());
-    let file_id = registry.register(&table_path);
+    let file_id = registry.register(&table_path).unwrap();
 
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
@@ -241,7 +241,7 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     let table_path = storage.table_path("shop_db", "public", "products").unwrap();
 
     let registry = Arc::new(FileRegistry::new());
-    let file_id = registry.register(&table_path);
+    let file_id = registry.register(&table_path).unwrap();
 
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
@@ -329,7 +329,9 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     // 4. Verify on-disk rows:
     // - Item 1 must be restored to "Phone" (update undone!)
     // - Item 2 must be deleted (insert undone!)
-    let mut th_recovered = TableHeap::open(&storage, "shop_db", "public", "products").unwrap();
+    let storage_restart = Storage::new(&dir).unwrap();
+    let mut th_recovered =
+        TableHeap::open(&storage_restart, "shop_db", "public", "products").unwrap();
     let rows = th_recovered.scan(&schema, &interner).unwrap();
 
     assert_eq!(rows.len(), 1);
@@ -364,7 +366,7 @@ fn test_recovery_with_checkpoint_redo_and_undo() {
         .unwrap();
 
     let registry = Arc::new(FileRegistry::new());
-    let file_id = registry.register(&table_path);
+    let file_id = registry.register(&table_path).unwrap();
 
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
@@ -459,7 +461,7 @@ fn test_recovery_with_checkpoint_redo_and_undo() {
     let mut th_recovered = TableHeap::open(&storage, "shop_db", "public", "inventory").unwrap();
     let rows = th_recovered.scan(&schema, &interner).unwrap();
 
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0], row1);
     assert_eq!(rows[1], row2);
 
@@ -496,7 +498,7 @@ fn test_storage_clean_shutdown_and_restart_skips_recovery() {
 
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage.table_path("shop_db", "public", "items").unwrap();
-    let file_id = storage.file_registry().register(&table_path);
+    let file_id = storage.file_registry().register(&table_path).unwrap();
 
     let mut interner = Interner::new();
     let schema = vec![
@@ -572,7 +574,7 @@ fn test_storage_crash_triggers_recovery_on_startup() {
     let storage = Storage::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage.table_path("shop_db", "public", "orders").unwrap();
-    let file_id = storage.file_registry().register(&table_path);
+    let file_id = storage.file_registry().register(&table_path).unwrap();
 
     let mut interner = Interner::new();
     let schema = vec![

@@ -166,7 +166,7 @@ fn bench_aries_recovery(c: &mut Criterion) {
     let table_path = storage.table_path("bench_db", "public", "users").unwrap();
 
     let registry = Arc::new(FileRegistry::new());
-    let file_id = registry.register(&table_path);
+    let file_id = registry.register(&table_path).unwrap();
 
     let log_path = tmp.join("wal.log");
     let meta_path = tmp.join("checkpoint.meta");

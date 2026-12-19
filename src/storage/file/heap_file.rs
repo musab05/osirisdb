@@ -1,7 +1,7 @@
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use crate::storage::{
@@ -216,5 +216,9 @@ impl HeapFile {
             .sync_all()
             .map_err(|e| StorageError::io(&self.path, e))?;
         Ok(())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 }

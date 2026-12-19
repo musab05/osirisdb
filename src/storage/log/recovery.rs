@@ -297,13 +297,22 @@ impl RecoveryEngine {
                     self.log_manager.append_record(&mut clr)?;
                 }
                 RecordType::Update => {
-                    // Undo Update: Revert the slot back to before_image
+                    // Undo Update: Delete the updated tuple (after_image) and restore before_image
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
                             let mut heap_file = HeapFile::open(&file_path)?;
                             if record.page_id < heap_file.num_pages {
                                 let mut page = heap_file.read_page(record.page_id)?;
-                                page.delete_tuple(record.offset);
+                                // `update_tuple` / `redo` deletes `record.offset` and inserts
+                                // `after_image` into a new slot, so locate and delete that slot.
+                                let after_slot = (0..page.slot_count()).find(|&sid| {
+                                    page.get_tuple(sid) == Some(record.after_image.as_slice())
+                                });
+                                if let Some(sid) = after_slot {
+                                    page.delete_tuple(sid);
+                                } else {
+                                    page.delete_tuple(record.offset);
+                                }
                                 page.insert_tuple(&record.before_image);
                                 page.compute_checksum();
                                 heap_file.write_page(record.page_id, &page)?;

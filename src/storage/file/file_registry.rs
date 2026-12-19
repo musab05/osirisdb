@@ -7,19 +7,75 @@ use std::{
     sync::RwLock,
 };
 
+use crate::storage::StorageError;
+
+/// Magic bytes written at the start of the on-disk metadata file
+/// to identify it as an OsirisDB file-registry blob.
 const MAGIC: &[u8; 4] = b"OSFR";
+
+/// Current binary format version of `file_registry.meta`.
 const VERSION: u32 = 1;
 
-/// Thread-safe bidirectional mapping between 32-bit `file_id` and physical disk `PathBuf`.
+/// Thread-safe, bidirectional mapping between compact 32-bit file IDs
+/// and their physical on-disk [`PathBuf`]s.
+///
+/// The buffer pool and WAL reference pages by `(file_id, page_no)`
+/// rather than full paths; this registry is the single source of truth
+/// for resolving those IDs back to files and vice-versa.
+///
+/// # Persistence
+///
+/// The mapping is persisted to `file_registry.meta` inside `data_dir`
+/// so that file IDs remain stable across restarts. The on-disk format
+/// is a compact binary blob:
+///
+/// ```text
+/// [ MAGIC 4B | VERSION 4B | next_file_id 4B | entry_count 4B ]
+/// repeated: [ file_id 4B | path_len 4B | relative_path bytes ]
+/// ```
+///
+/// Paths are stored relative to `data_dir` so the entire data
+/// directory can be relocated without invalidating the registry.
+///
+/// # Thread safety
+///
+/// Every field is behind an [`RwLock`] so concurrent readers never
+/// block each other; writers (new registrations) briefly hold
+/// exclusive locks and persist changes before returning.
 pub struct FileRegistry {
+    /// Path to the `file_registry.meta` persistence file.
+    ///
+    /// Empty when the registry is created in-memory only
+    /// (via [`FileRegistry::new`]).
     meta_path: PathBuf,
+
+    /// Root data directory; stored paths are resolved relative to this.
     data_dir: PathBuf,
+
+    /// Forward map: `file_id → absolute path`.
     id_to_path: RwLock<HashMap<u32, PathBuf>>,
+
+    /// Reverse map: `absolute path → file_id`.
     path_to_id: RwLock<HashMap<PathBuf, u32>>,
+
+    /// Monotonically increasing counter for the next unused file ID.
+    ///
+    /// ID `0` is reserved for transaction lifecycle records
+    /// (`BEGIN` / `COMMIT`) in the WAL, so this starts at `1`.
     next_file_id: RwLock<u32>,
 }
 
 impl FileRegistry {
+    /// Deserializes the registry from `file_registry.meta`.
+    ///
+    /// Returns `(id_to_path, path_to_id, next_file_id)`.
+    /// If the file does not exist or is too short to contain a header,
+    /// returns empty maps and a starting ID of `1`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if the file exists but has invalid magic bytes
+    /// or an unsupported format version.
     fn load_from_disk(
         meta_path: &Path,
         data_dir: &Path,
@@ -78,6 +134,13 @@ impl FileRegistry {
         Ok((id_to_path, path_to_id, next_file_id))
     }
 
+    /// Serializes the entire registry to `file_registry.meta`.
+    ///
+    /// All paths are stored relative to `data_dir` so the data
+    /// directory remains relocatable. Called automatically after
+    /// every [`register`](Self::register) call.
+    ///
+    /// No-ops silently if `meta_path` is empty (in-memory registry).
     fn persist_to_disk(&self) -> Result<(), Error> {
         if self.meta_path.as_os_str().is_empty() {
             return Ok(());
@@ -107,6 +170,15 @@ impl FileRegistry {
         Ok(())
     }
 
+    /// Opens an existing `file_registry.meta` inside `data_dir`, or
+    /// creates a fresh one if the file does not yet exist.
+    ///
+    /// This is the primary constructor for production use.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if the metadata file exists but is corrupt
+    /// or has an unsupported version, or if the initial persist fails.
     pub fn open_or_create(data_dir: impl AsRef<Path>) -> Result<Self, Error> {
         let data_dir = data_dir.as_ref().to_path_buf();
         let meta_path = data_dir.join("file_registry.meta");
@@ -129,6 +201,11 @@ impl FileRegistry {
         Ok(registry)
     }
 
+    /// Creates an empty, in-memory-only registry.
+    ///
+    /// Nothing is persisted to disk; useful for unit tests
+    /// or ephemeral storage sessions. ID allocation starts at `1`
+    /// (ID `0` is reserved for WAL lifecycle records).
     pub fn new() -> Self {
         Self {
             meta_path: PathBuf::new(),
@@ -140,8 +217,16 @@ impl FileRegistry {
     }
 
     /// Registers a physical file path and returns its unique `file_id`.
-    /// If the path is already registered, returns the existing `file_id`.
-    pub fn register(&self, path: impl AsRef<Path>) -> u32 {
+    ///
+    /// If the path is already registered, returns the existing ID
+    /// without allocating a new one (idempotent). Otherwise assigns
+    /// the next available ID, inserts both map directions, and
+    /// persists the registry to disk.
+    ///
+    /// Uses a double-checked locking pattern: a fast read-lock check
+    /// followed by a write-lock re-check to avoid races between
+    /// concurrent callers registering the same path.
+    pub fn register(&self, path: impl AsRef<Path>) -> Result<u32, StorageError> {
         let path_buf = path.as_ref().to_path_buf();
 
         let maybe_id = {
@@ -150,12 +235,12 @@ impl FileRegistry {
         };
 
         if let Some(id) = maybe_id {
-            return id;
+            return Ok(id);
         }
 
         let mut path_to_id = self.path_to_id.write().unwrap();
         if let Some(&id) = path_to_id.get(&path_buf) {
-            return id;
+            return Ok(id);
         }
 
         let file_id = {
@@ -171,9 +256,10 @@ impl FileRegistry {
         // Drop lock before persisting to disk so persist_to_disk can acquire read lock
         drop(path_to_id);
 
-        let _ = self.persist_to_disk();
+        self.persist_to_disk()
+            .map_err(|e| StorageError::io(&self.meta_path, e))?;
 
-        file_id
+        Ok(file_id)
     }
 
     /// Returns the physical `PathBuf` corresponding to `file_id`, if registered.

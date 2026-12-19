@@ -1,53 +1,128 @@
 use crate::storage::{error::StorageError, page::raw_page::PAGE_SIZE};
 use std::{fs, path::Path, time::Duration};
 
+/// Engine-level storage configuration, modeled after PostgreSQL's GUC parameters.
+///
+/// Loaded from an `osirisdb.conf` file via [`StorageConfig::load_or_default`],
+/// or built programmatically with [`Default::default`] and field overrides.
+///
+/// # Configuration keys
+///
+/// | Key                               | Type     | Default  |
+/// |-----------------------------------|----------|----------|
+/// | `shared_buffers`                  | bytes    | 128 MB   |
+/// | `wal_buffers`                     | bytes    | 16 MB    |
+/// | `checkpoint_timeout`              | duration | 5 min    |
+/// | `checkpoint_completion_target`    | float    | 0.9      |
+/// | `bgwriter_delay`                  | duration | 200 ms   |
+/// | `bgwriter_lru_maxpages`           | integer  | 100      |
+/// | `autovacuum`                      | boolean  | on       |
+/// | `autovacuum_naptime`              | duration | 60 s     |
+/// | `autovacuum_vacuum_threshold`     | integer  | 50       |
+/// | `autovacuum_vacuum_scale_factor`  | float    | 0.2      |
+/// | `autovacuum_cost_limit`           | integer  | 200      |
 #[derive(Debug, Clone, PartialEq)]
 pub struct StorageConfig {
-    /// Buffer pool memory size in bytes (shared_buffers).
-    /// Default: 128 MB (or dynamic calculation).
+    /// Total memory budget for the buffer pool, in bytes.
+    ///
+    /// Divided by `PAGE_SIZE` to determine the number of page frames.
+    /// When set to `0`, the frame count is calculated dynamically
+    /// from available system memory via [`buffer_pool_frames`](Self::buffer_pool_frames).
+    ///
+    /// Config key: `shared_buffers`. Default: 128 MB.
     pub shared_buffers: usize,
 
-    /// WAL active/flush buffer size in bytes (wal_buffers).
-    /// Default: 16 MB.
+    /// Size of the WAL write buffer, in bytes.
+    ///
+    /// Controls how much WAL data is accumulated in memory before
+    /// being flushed to disk.
+    ///
+    /// Config key: `wal_buffers`. Default: 16 MB.
     pub wal_buffers: usize,
 
-    /// Checkpoint parameters.
+    /// Checkpoint timing and I/O-spread parameters.
     pub checkpoint: CheckpointConfig,
 
-    /// Background writer parameters.
+    /// Background writer flush parameters.
     pub bgwriter: BgWriterConfig,
 
-    /// Autovacuum parameters.
+    /// Automatic dead-tuple cleanup parameters.
     pub autovacuum: AutoVacuumConfig,
 }
 
+/// Controls how often checkpoints occur and how their I/O is paced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckpointConfig {
-    /// Maximum elapsed time between automatic checkpoints.
+    /// Maximum wall-clock time between automatic checkpoints.
+    ///
+    /// Config key: `checkpoint_timeout`. Default: 300 s (5 min).
     pub timeout: Duration,
-    /// Target completion percentage (0.0 to 1.0) to spread I/O load.
+
+    /// Fraction of the checkpoint interval over which dirty-page
+    /// writes are spread (0.0–1.0).
+    ///
+    /// Higher values reduce I/O spikes but increase the window of
+    /// data at risk.
+    ///
+    /// Config key: `checkpoint_completion_target`. Default: 0.9.
     pub completion_target: f64,
 }
 
+/// Background writer parameters.
+///
+/// The background writer periodically scans the buffer pool and
+/// writes dirty LRU pages to disk so that foreground queries are
+/// less likely to block on eviction flushes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BgWriterConfig {
-    /// Sleep duration between bgwriter rounds.
+    /// How long the writer sleeps between scan rounds.
+    ///
+    /// Config key: `bgwriter_delay`. Default: 200 ms.
     pub delay: Duration,
-    /// Maximum number of LRU pages flushed per round.
+
+    /// Maximum number of dirty pages flushed per round,
+    /// selected by LRU order from the buffer pool.
+    ///
+    /// Config key: `bgwriter_lru_maxpages`. Default: 100.
     pub lru_maxpages: usize,
 }
 
+/// Automatic vacuum (dead-tuple cleanup) daemon settings.
+///
+/// Vacuum is triggered for a table when:
+///
+/// ```text
+/// dead_tuples  ≥  vacuum_threshold  +  vacuum_scale_factor × table_size
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoVacuumConfig {
-    /// Whether background autovacuum daemon is active.
+    /// Master switch: when `false`, no automatic vacuum cycles run.
+    ///
+    /// Config key: `autovacuum`. Default: `true`.
     pub enabled: bool,
-    /// Sleep time between daemon sweeps.
+
+    /// Minimum sleep time between full autovacuum sweeps over all tables.
+    ///
+    /// Config key: `autovacuum_naptime`. Default: 60 s.
     pub naptime: Duration,
-    /// Minimum dead tuples required to trigger vacuum.
+
+    /// Fixed dead-tuple count that must be exceeded before a table is
+    /// eligible for vacuuming (the additive part of the threshold formula).
+    ///
+    /// Config key: `autovacuum_vacuum_threshold`. Default: 50.
     pub vacuum_threshold: usize,
-    /// Fraction of table size added to threshold.
+
+    /// Fraction of the table's live-tuple count added to
+    /// [`vacuum_threshold`](Self::vacuum_threshold) to form the
+    /// effective trigger (the multiplicative part of the formula).
+    ///
+    /// Config key: `autovacuum_vacuum_scale_factor`. Default: 0.2.
     pub vacuum_scale_factor: f64,
-    /// Cost limit per cycle to throttle disk I/O.
+
+    /// Maximum I/O cost the daemon may accumulate per cleanup cycle
+    /// before yielding, preventing it from starving foreground queries.
+    ///
+    /// Config key: `autovacuum_cost_limit`. Default: 200.
     pub cost_limit: usize,
 }
 
@@ -94,7 +169,11 @@ impl Default for AutoVacuumConfig {
 }
 
 impl StorageConfig {
-    /// Returns the number of frames allocated for the buffer pool.
+    /// Returns the number of page frames to allocate for the buffer pool.
+    ///
+    /// Computed as `shared_buffers / PAGE_SIZE`. When `shared_buffers` is
+    /// zero, falls back to a dynamic calculation based on available system
+    /// memory (see [`crate::storage::pool::calculate_capacity`]).
     pub fn buffer_pool_frames(&self) -> usize {
         if self.shared_buffers == 0 {
             crate::storage::pool::calculate_capacity(PAGE_SIZE, None)
@@ -189,6 +268,11 @@ impl StorageConfig {
     }
 }
 
+/// Parses a config file's raw text into key–value pairs.
+///
+/// Blank lines and lines starting with `#` or `;` are skipped.
+/// Inline comments (after `#` or `;`) are stripped. Values may
+/// optionally be wrapped in single or double quotes.
 fn parse_key_value_lines(
     content: &str,
     path: &Path,
@@ -311,6 +395,7 @@ fn parse_bool(val: &str, key: &str, path: &Path) -> Result<bool, StorageError> {
     }
 }
 
+/// Parses a plain unsigned integer value.
 fn parse_usize(val: &str, key: &str, path: &Path) -> Result<usize, StorageError> {
     val.trim().parse::<usize>().map_err(|_| {
         StorageError::CorruptedData(format!(

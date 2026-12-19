@@ -78,14 +78,14 @@ impl BPlusTreeIndex {
             .schema_path(db, schema)
             .join(format!("{}.idx", index_name));
 
-        let file_id = storage.file_registry().register(&path);
+        let file_id = storage.file_registry().register(&path)?;
         let heap_file = HeapFile::open(path)?;
         // let capacity = default_pool_memory_budget();
         let buffer_pool = storage.buffer_pool();
         buffer_pool
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .register_file(file_id, heap_file);
+            .register_file(file_id, heap_file)?;
         Self::open(is_unique, file_id, buffer_pool)
     }
 

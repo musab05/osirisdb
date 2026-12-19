@@ -568,7 +568,7 @@ mod tests {
         // Access the buffer pool to verify page_lsn was updated
         let bp_handle = th.buffer_pool_handle();
         let mut bp = bp_handle.lock().unwrap();
-        let frame_id = bp.pin_page(0, page_id).unwrap();
+        let frame_id = bp.pin_page(th.file_id(), page_id).unwrap();
         let page = bp.get_page(frame_id);
 
         // page_lsn must be 1 (first assigned LSN)

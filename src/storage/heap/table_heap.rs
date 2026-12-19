@@ -25,8 +25,6 @@ use crate::{
     },
 };
 
-const DEFAULT_POOL_CAPACITY: usize = 16;
-
 pub struct TableHeap {
     buffer_pool: Arc<Mutex<BufferPool>>,
     toast_file: Option<HeapFile>, // Lazily opened on demand
@@ -41,14 +39,19 @@ impl TableHeap {
         table_name: &str,
     ) -> Result<Self, StorageError> {
         let path = storage.table_path(db_name, schema_name, table_name)?;
-        let heap_file = HeapFile::open(path)?;
-        let mut pool = BufferPool::new(DEFAULT_POOL_CAPACITY);
-        pool.register_file(0, heap_file);
-        let buffer_pool = Arc::new(Mutex::new(pool));
+        let heap_file = HeapFile::open(&path)?;
+
+        let file_id = storage.file_registry().register(&path)?;
+
+        let buffer_pool = storage.buffer_pool();
+        buffer_pool
+            .lock()
+            .unwrap()
+            .register_file(file_id, heap_file);
         Ok(Self {
             buffer_pool,
             toast_file: None,
-            file_id: 0,
+            file_id,
         })
     }
 

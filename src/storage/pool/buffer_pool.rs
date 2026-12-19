@@ -1,13 +1,16 @@
 use std::{
     collections::{HashMap, HashSet},
-    format, vec,
+    format,
+    fs::canonicalize,
+    vec,
 };
 
 use crate::storage::{
     error::StorageError, file::HeapFile, log::log_manager::LogManager, page::TablePage,
 };
 
-/// A fixed-capacity in-memory cache of [`Page`]s backed by a [`HeapFile`].
+/// A fixed-capacity in-memory cache of [`TablePage`]s backed by one or more
+/// [`HeapFile`]s.
 ///
 /// # Why a buffer pool exists
 ///
@@ -20,45 +23,65 @@ use crate::storage::{
 /// # Frames
 ///
 /// The pool owns a fixed array of `capacity` slots called *frames*
-/// (`frames: Vec<Option<Page>>`). Each frame either holds a cached `Page`
-/// or is empty (`None`). Every cached page is tracked in `page_table`
-/// which maps `page_id → frame_index` for O(1) cache lookups.
+/// (`frames: Vec<Option<TablePage>>`). Each frame either holds a cached
+/// [`TablePage`] or is empty (`None`). Every cached page is tracked in
+/// `page_table` which maps `(file_id, page_id) → frame_index` for O(1)
+/// cache lookups.
 ///
 /// # Pin / Unpin protocol
 ///
 /// Before reading or writing a page the caller **pins** it
-/// (`pin_page` / `new_page`), which loads it into a frame if necessary
-/// and increments the frame's `pin_count`. While `pin_count > 0` the
-/// frame is *in use* and cannot be evicted.
+/// ([`pin_page`](Self::pin_page) / [`new_page`](Self::new_page)), which
+/// loads it into a frame if necessary and increments the frame's
+/// `pin_count`. While `pin_count > 0` the frame is *in use* and cannot
+/// be evicted.
 ///
-/// After finishing with the page the caller **unpins** it (`unpin_page`),
-/// decrementing the count and optionally marking the frame *dirty*. Only
-/// frames with `pin_count == 0` are candidates for eviction.
+/// After finishing with the page the caller **unpins** it
+/// ([`unpin_page`](Self::unpin_page)), decrementing the count and
+/// optionally marking the frame *dirty*. Only frames with
+/// `pin_count == 0` are candidates for eviction.
 ///
-/// # Eviction (LRU)
+/// # Eviction — Clock-Sweep (second-chance)
 ///
 /// When all frames are occupied and a new page must be loaded, the pool
-/// picks a *victim* frame — the unpinned frame with the smallest
-/// `last_used` timestamp (Least Recently Used). If the victim is dirty
-/// it is written back to disk before the frame is reused.
+/// runs a **Clock-Sweep** algorithm: a `clock_hand` pointer sweeps
+/// circularly through the frame array. Each unpinned frame with its
+/// `referenced` bit set gets a "second chance" (the bit is cleared and
+/// the hand moves on). The first unpinned frame whose `referenced` bit
+/// is already clear becomes the *victim*. If the victim is dirty it is
+/// written back to disk before the frame is reused.
 ///
-/// # Ownership
+/// The algorithm sweeps up to `2 × capacity` iterations so every
+/// unpinned frame is guaranteed to have its second chance cleared before
+/// a [`StorageError::BufferPoolFull`] is returned.
 ///
-/// `BufferPool` owns the `HeapFile` and is the **only** component that
-/// should call `HeapFile::read_page` / `write_page` directly. All higher
-/// layers (tuple scanner, `INSERT` executor) go through the buffer pool.
+/// # Multi-file support
+///
+/// Multiple [`HeapFile`]s are registered via
+/// [`register_file`](Self::register_file) and share the same frame pool.
+/// Pages are addressed by the composite key `(file_id, page_id)`.
+/// `BufferPool` is the **only** component that should call
+/// `HeapFile::read_page` / `write_page` directly — all higher layers
+/// (tuple scanner, `INSERT` executor, etc.) go through the buffer pool.
 pub struct BufferPool {
-    /// The backing file — all disk reads and writes go through here.
-    heap_files: HashMap<u32, HeapFile>, // Instead of separtely opening file for each here we have shared buffer all
+    /// Open [`HeapFile`]s keyed by `file_id`.
+    ///
+    /// All disk reads and writes go through these files. Files are
+    /// registered with [`register_file`](Self::register_file) and
+    /// removed with [`unregister_file`](Self::unregister_file).
+    heap_files: HashMap<u32, HeapFile>,
 
     /// The frame array — each slot holds one cached page or is empty.
     frames: Vec<Option<TablePage>>,
 
-    /// Maps `page_id → frame_index` for O(1) cache-hit detection.
-    page_table: HashMap<(u32, u32), usize>, // (file_id, page_id) -> frame_index
+    /// Maps `(file_id, page_id) → frame_index` for O(1) cache-hit detection.
+    page_table: HashMap<(u32, u32), usize>,
 
-    /// Maps frame_index -> page_id.
-    frame_to_page: Vec<Option<(u32, u32)>>, // frame_index -> (file_id, page_id)
+    /// Reverse map: `frame_index → (file_id, page_id)`.
+    ///
+    /// `None` when the frame is empty. Used during eviction and flush
+    /// to find which page a frame is caching without scanning `page_table`.
+    frame_to_page: Vec<Option<(u32, u32)>>,
 
     /// Number of active pinners per frame.
     ///
@@ -73,10 +96,16 @@ pub struct BufferPool {
     /// Cleared to `false` after the page is written back to disk.
     dirty_flag: Vec<bool>,
 
-    /// Reference bit per frame slot — set to `true` on access.
+    /// Reference bit per frame — set to `true` on every access
+    /// ([`pin_page`](Self::pin_page) hit, [`new_page`](Self::new_page)).
+    ///
+    /// The Clock-Sweep eviction algorithm clears this bit as a "second
+    /// chance" before selecting a frame as a victim.
     referenced: Vec<bool>,
 
-    /// Pointer to current position in the circular frame buffer.
+    /// Current position of the clock hand in the circular frame array.
+    ///
+    /// Advances by one on every probe during [`find_or_evict`](Self::find_or_evict).
     clock_hand: usize,
 
     /// Maximum number of frames this pool can hold simultaneously.
@@ -84,10 +113,11 @@ pub struct BufferPool {
 }
 
 impl BufferPool {
-    /// Creates a new `BufferPool` wrapping `heap_file` with `capacity` frames.
+    /// Creates an empty `BufferPool` with `capacity` frames and no registered files.
     ///
-    /// All frames start empty. No pages are loaded from disk until the first
-    /// call to [`Self::pin_page`] or [`Self::new_page`].
+    /// All frames start empty. Register backing files with
+    /// [`Self::register_file`] before calling [`Self::pin_page`] or
+    /// [`Self::new_page`].
     pub fn new(capacity: usize) -> Self {
         Self {
             heap_files: HashMap::new(),
@@ -106,23 +136,26 @@ impl BufferPool {
     // Public API
     // ─────────────────────────────────────────────────────────────────
 
-    /// Pins `page_id` into a frame and returns the frame index.
+    /// Pins `(file_id, page_id)` into a frame and returns the frame index.
     ///
     /// If the page is already cached (cache hit) the existing frame is
-    /// reused — no disk I/O occurs.
+    /// reused and its `referenced` bit is set — no disk I/O occurs.
     ///
-    /// If the page is not cached (cache miss) a victim frame is selected,
-    /// evicted (written to disk if dirty), and the requested page is loaded
-    /// from disk into that frame.
+    /// If the page is not cached (cache miss) a victim frame is selected
+    /// via Clock-Sweep, evicted (written to disk if dirty), and the
+    /// requested page is loaded from disk and checksum-verified.
     ///
     /// The caller **must** call [`Self::unpin_page`] when done to allow
     /// the frame to be evicted in the future.
     ///
     /// # Errors
     ///
+    /// - [`StorageError::UnknownFile`] if `file_id` is not registered.
     /// - [`StorageError::PageOutOfBounds`] if `page_id >= num_pages`.
     /// - [`StorageError::BufferPoolFull`] if all frames are pinned and no
     ///   victim can be found.
+    /// - [`StorageError::CorruptedData`] if the page fails CRC32C checksum
+    ///   verification.
     /// - [`StorageError::Io`] if the disk read or dirty-page write-back fails.
     pub fn pin_page(&mut self, file_id: u32, page_id: u32) -> Result<usize, StorageError> {
         // ── Cache hit ────────────────────────────────────────────────
@@ -330,11 +363,14 @@ impl BufferPool {
 
     /// Finds a free frame or evicts an existing one to make room.
     ///
-    /// Priority:
+    /// Strategy:
     /// 1. An empty frame (`frames[i].is_none()`) — no eviction needed.
-    /// 2. The unpinned frame with the smallest `last_used` (LRU victim).
+    /// 2. **Clock-Sweep**: the `clock_hand` sweeps circularly across
+    ///    frames (up to `2 × capacity` probes). Unpinned frames with
+    ///    their `referenced` bit set get a second chance (bit cleared);
+    ///    the first unpinned frame with a clear bit becomes the victim.
     ///
-    /// Returns [`StorageError::BufferPoolFull`] if all frames are pinned.
+    /// Returns [`StorageError::BufferPoolFull`] if every frame is pinned.
     fn find_or_evict(&mut self) -> Result<usize, StorageError> {
         // 1. Prefer an empty frame
         if let Some(frame_id) = self.frames.iter().position(|f| f.is_none()) {
@@ -402,7 +438,13 @@ impl BufferPool {
         Ok(())
     }
 
-    /// Returns the number of pages in the backing heap file.
+    /// Returns the number of pages currently stored in the heap file
+    /// identified by `file_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::UnknownFile`] if `file_id` has not been
+    /// registered with [`register_file`](Self::register_file).
     pub fn num_pages(&self, file_id: u32) -> Result<u32, StorageError> {
         self.heap_files
             .get(&file_id)
@@ -410,8 +452,22 @@ impl BufferPool {
             .ok_or(StorageError::UnknownFile(file_id))
     }
 
-    /// Safely returns mutable references to two distinct frames simultaneously.
-    /// Returns an error or panics if the same frame is requested twice.
+    /// Returns mutable references to two distinct frames simultaneously.
+    ///
+    /// Both frames are marked dirty. This is used by page-split
+    /// operations (e.g. B-tree node splits) where two pages must be
+    /// modified atomically within a single critical section.
+    ///
+    /// # Safety note
+    ///
+    /// Uses `unsafe` pointer arithmetic to work around Rust's
+    /// borrow-checker limitation on disjoint `Vec` element borrows.
+    /// Safety is guaranteed by the `assert!(frame_a != frame_b)` check.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if `frame_a == frame_b` (aliasing violation).
+    /// - Panics if either frame is empty (not pinned).
     pub fn get_two_pages_mut(
         &mut self,
         frame_a: usize,
@@ -441,11 +497,40 @@ impl BufferPool {
         }
     }
 
-    /// Registers an already-opened HeapFile under `file_id` so its pages
-    /// can be pinned. Must be called once per file, before any pin_page
-    /// call references that file_id.
-    pub fn register_file(&mut self, file_id: u32, heap_file: HeapFile) {
+    /// Registers an already-opened HeapFile under `file_id`.
+    ///
+    /// Registration rules:
+    /// - If the ID does not exist, register the file.
+    /// - If the ID refers to the same physical file, keep the existing
+    ///   registration and discard the newly supplied handle.
+    /// - If the ID refers to a different physical file, return an error.
+    ///
+    /// A registered HeapFile is never silently replaced.
+    pub fn register_file(&mut self, file_id: u32, heap_file: HeapFile) -> Result<(), StorageError> {
+        let new_path =
+            canonicalize(heap_file.path()).map_err(|e| StorageError::io(heap_file.path(), e))?;
+
+        if let Some(existing_file) = self.heap_files.get(&file_id) {
+            let existing_path = canonicalize(existing_file.path())
+                .map_err(|e| StorageError::io(existing_file.path(), e))?;
+
+            if existing_path == new_path {
+                // Already registered to the same physical file.
+                // Keep the original HeapFile handle.
+                return Ok(());
+            }
+
+            return Err(StorageError::FileIdConflict {
+                file_id,
+                existing_path,
+                new_path,
+            });
+        }
+
+        // ID is not registered. Safe to insert.
         self.heap_files.insert(file_id, heap_file);
+
+        Ok(())
     }
 
     /// Re-maps all internal state that referenced `old_id` to `new_id`.
@@ -483,17 +568,55 @@ impl BufferPool {
         file_id: u32,
         log_manager: Option<&LogManager>,
     ) -> Result<(), StorageError> {
+        if !self.heap_files.contains_key(&file_id) {
+            return Err(StorageError::UnknownFile(file_id));
+        }
+
+        // Reject if any page for file_id is pinned
+        let pinned_pages = (0..self.capacity)
+            .filter(|&frame_id| {
+                matches!(self.frame_to_page[frame_id], Some((fid, _)) if fid == file_id)
+                    && self.pin_count[frame_id] > 0
+            })
+            .count();
+
+        if pinned_pages > 0 {
+            return Err(StorageError::FileStillPinned {
+                file_id,
+                pinned_pages,
+            });
+        }
+
+        // Flush dirty pages with WAL enforcement and sync
         self.flush_file(file_id, log_manager)?;
+
+        // Remove from page_table and clear every frame belonging to file_id.
+        for frame_id in 0..self.capacity {
+            if let Some((fid, page_id)) = self.frame_to_page[frame_id] {
+                if fid == file_id {
+                    self.page_table.remove(&(fid, page_id));
+                    self.frames[frame_id] = None;
+                    self.frame_to_page[frame_id] = None;
+                    self.dirty_flag[frame_id] = false;
+                    self.pin_count[frame_id] = 0;
+                    self.referenced[frame_id] = false;
+                }
+            }
+        }
+
+        // Remove the HeapFile registration.
         self.heap_files.remove(&file_id);
         Ok(())
     }
 
     /// Writes all dirty frames belonging to `file_id` back to disk and
-    /// checkpoints that file's WAL. Frames belonging to other files are
-    /// left untouched.
+    /// syncs the file. Frames belonging to other files are left untouched.
+    ///
+    /// If `log_manager` is provided, enforces the WAL write-ahead rule
+    /// before writing each dirty page (`page_lsn <= flushed_lsn`).
     ///
     /// Call this when closing a table/index, or as a periodic per-file
-    /// checkpoint instead of flushing the entire shared pool.
+    /// flush instead of flushing the entire shared pool.
     pub fn flush_file(
         &mut self,
         file_id: u32,

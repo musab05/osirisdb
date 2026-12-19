@@ -64,6 +64,19 @@ pub enum StorageError {
 
     /// Lock could not be aquired immediately (NOWAIT policy)
     LockConflict { resource: String },
+
+    /// No more file IDs are available in the registry.
+    FileIdExhausted,
+
+    /// A file ID is already registered to a different physical file.
+    FileIdConflict {
+        file_id: u32,
+        existing_path: PathBuf,
+        new_path: PathBuf,
+    },
+
+    /// A file cannot be unregistered because some of its pages are pinned.
+    FileStillPinned { file_id: u32, pinned_pages: usize },
 }
 
 impl StorageError {
@@ -133,6 +146,33 @@ impl std::fmt::Display for StorageError {
                     f,
                     "could not obtain lock on row ({}); lock not available",
                     resource
+                )
+            }
+            StorageError::FileIdExhausted => {
+                write!(f, "file registry exhausted: no more file IDs available")
+            }
+            StorageError::FileIdConflict {
+                file_id,
+                existing_path,
+                new_path,
+            } => {
+                write!(
+                    f,
+                    "file ID {} is already registered to '{}', cannot register '{}'",
+                    file_id,
+                    existing_path.display(),
+                    new_path.display()
+                )
+            }
+
+            StorageError::FileStillPinned {
+                file_id,
+                pinned_pages,
+            } => {
+                write!(
+                    f,
+                    "cannot unregister file {}: {} page(s) are still pinned",
+                    file_id, pinned_pages
                 )
             }
         }
