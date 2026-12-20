@@ -12,8 +12,8 @@ use osirisdb::{
     common::Interner,
     storage::{
         BufferPool, FileRegistry, LogManager, RecordId, Storage, TableHeap, TransactionManager,
-        log::log_record::{LogRecord, RecordType},
-        txn::transaction::TxnStatus,
+        transaction::transaction::TxnStatus,
+        wal::wal_record::{LogRecord, RecordType},
     },
 };
 

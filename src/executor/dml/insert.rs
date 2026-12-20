@@ -4,7 +4,7 @@ use crate::{
     catalog::objects::ColumnEntry,
     common::symbol::Symbol,
     executor::{ExecutionError, ExecutionResult, Executor},
-    storage::tuple::{record_id::RecordId, tuple::serialize_tuple},
+    storage::tuple::{record_id::RecordId, tuple_codec::serialize_tuple},
 };
 
 /// Encoded index keys computed once during validation, reused during

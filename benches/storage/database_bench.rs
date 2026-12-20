@@ -3,7 +3,7 @@ use osirisdb::{
     ast::{DataType, Value},
     catalog::objects::ColumnEntry,
     common::Interner,
-    storage::{BufferPool, Storage, TableHeap, log::log_manager::LogManager},
+    storage::{BufferPool, Storage, TableHeap, wal::wal_manager::LogManager},
 };
 use std::{
     hint::black_box,

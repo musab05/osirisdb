@@ -24,7 +24,7 @@ use osirisdb::{
     storage::{
         BufferPool, FileRegistry, LogManager, RecordId, Storage, TableHeap, TransactionManager,
         TupleHeader, TupleInfoMask, is_tuple_visible,
-        txn::lock::{lock_mode::RowLockMode, resource::LockResource},
+        transaction::lock::{lock_mode::RowLockMode, lock_resource::LockResource},
     },
 };
 

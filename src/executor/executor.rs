@@ -7,7 +7,7 @@ use crate::{
     catalog::{CatalogManager, system::catalog::SystemCatalog},
     common::symbol::Symbol,
     executor::ExecutionError,
-    storage::{Storage, TableHeap, btree::BPlusTreeIndex},
+    storage::{Storage, TableHeap, index::BPlusTreeIndex},
 };
 
 /// The execution engine — receives bound statements and applies them

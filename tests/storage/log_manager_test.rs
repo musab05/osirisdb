@@ -1,5 +1,5 @@
-use osirisdb::storage::log::log_manager::{LogManager, Lsn};
-use osirisdb::storage::log::log_record::{LogRecord, RecordType};
+use osirisdb::storage::wal::wal_manager::{LogManager, Lsn};
+use osirisdb::storage::wal::wal_record::{LogRecord, RecordType};
 use std::collections::HashSet;
 use std::env::temp_dir;
 use std::fs;

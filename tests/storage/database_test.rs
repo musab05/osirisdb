@@ -3,8 +3,8 @@ mod tests {
     use osirisdb::ast::{DataType, Value};
     use osirisdb::catalog::objects::ColumnEntry;
     use osirisdb::common::Interner;
-    use osirisdb::storage::tuple::tuple::{deserialize_tuple, serialize_tuple};
-    use osirisdb::storage::{BufferPool, Storage, StorageError, TableHeap, file::HeapFile};
+    use osirisdb::storage::tuple::tuple_codec::{deserialize_tuple, serialize_tuple};
+    use osirisdb::storage::{BufferPool, HeapFile, Storage, StorageError, TableHeap};
     use std::env;
     use std::path::{Path, PathBuf};
 
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn toast_large_string_round_trip() {
-        use osirisdb::storage::tuple::tuple::{
+        use osirisdb::storage::tuple::tuple_codec::{
             deserialize_tuple_with_toast, serialize_tuple_with_toast,
         };
 
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn table_heap_with_log_manager_assigns_page_lsn() {
-        use osirisdb::storage::log::log_manager::LogManager;
+        use osirisdb::storage::wal::wal_manager::LogManager;
         use std::sync::Arc;
 
         let path = env::temp_dir().join("osirisdb_th_wal_test");
@@ -581,8 +581,8 @@ mod tests {
 
     #[test]
     fn buffer_pool_flush_all_enforces_wal_flush_rule() {
-        use osirisdb::storage::log::log_manager::LogManager;
-        use osirisdb::storage::log::log_record::{LogRecord, RecordType};
+        use osirisdb::storage::wal::wal_manager::LogManager;
+        use osirisdb::storage::wal::wal_record::{LogRecord, RecordType};
         use std::sync::Arc;
 
         let p = tmp("bp_wal_flush_all");

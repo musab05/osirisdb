@@ -22,35 +22,41 @@
 //! - [`error`]   — [`StorageError`] variants
 //! - [`ddl`]     — DDL storage operations, one file per object type
 
-pub mod btree;
+pub mod buffer;
 pub mod config;
 pub mod ddl;
+pub mod disk;
+pub mod engine;
 pub mod error;
-pub mod file;
 pub mod heap;
-pub mod log;
+pub mod index;
+pub mod integrity;
+pub mod overflow;
 pub mod page;
-pub mod pool;
-pub mod toast;
+pub mod recovery;
+pub mod transaction;
 pub mod tuple;
-pub mod txn;
 pub mod util;
+pub mod wal;
 
-pub use btree::BPlusTreeIndex;
+pub use buffer::BufferPool;
 pub use config::{AutoVacuumConfig, BgWriterConfig, CheckpointConfig, StorageConfig};
+pub use disk::{FileRegistry, HeapFile};
 pub use error::StorageError;
-pub use file::{FileRegistry, HeapFile, Storage};
 pub use heap::TableHeap;
-pub use log::{
+pub use index::BPlusTreeIndex;
+pub use recovery::{
     checkpoint_data::CheckpointData, checkpoint_manager::CheckpointManager,
-    log_manager::LogManager, recovery::RecoveryEngine,
+    recovery_manager::RecoveryEngine,
 };
-pub use pool::BufferPool;
-pub use tuple::{RecordId, TUPLE_HEADER_SIZE, TupleHeader, TupleInfoMask};
-pub use txn::{
-    clog::{Clog, ClogStatus},
+pub use transaction::{
+    mvcc::is_tuple_visible,
     snapshot::Snapshot,
     transaction::{Transaction, TxnStatus},
     transaction_manager::TransactionManager,
-    visibility::is_tuple_visible,
+    transaction_status_store::{Clog, ClogStatus},
 };
+pub use tuple::{RecordId, TUPLE_HEADER_SIZE, TupleHeader, TupleInfoMask};
+pub use wal::wal_manager::LogManager;
+
+pub use engine::Storage;

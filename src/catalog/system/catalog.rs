@@ -11,7 +11,7 @@ use crate::{
         },
     },
     common::interner::Interner,
-    storage::{StorageError, TableHeap, file::HeapFile, pool::BufferPool},
+    storage::{StorageError, TableHeap, buffer::BufferPool, disk::HeapFile},
 };
 
 const SYSTEM_DIR: &str = "_system";

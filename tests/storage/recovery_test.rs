@@ -12,8 +12,8 @@ use osirisdb::{
     storage::{
         BufferPool, CheckpointData, CheckpointManager, FileRegistry, LogManager, RecordId,
         RecoveryEngine, Storage, TableHeap, TransactionManager,
-        log::log_record::{LogRecord, RecordType},
-        txn::lock::lock_manager::LockManager,
+        transaction::lock::lock_manager::LockManager,
+        wal::wal_record::{LogRecord, RecordType},
     },
 };
 

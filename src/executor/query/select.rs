@@ -3,11 +3,13 @@ use crate::{
     binder::bound::BoundSelectStmt,
     executor::{ExecutionError, ExecutionResult, Executor},
     storage::{
-        tuple::tuple::serialize_tuple,
-        txn::{
-            lock::{lock_manager::LockManager, lock_mode::RowLockMode, resource::LockResource},
+        transaction::{
+            lock::{
+                lock_manager::LockManager, lock_mode::RowLockMode, lock_resource::LockResource,
+            },
             transaction::Transaction,
         },
+        tuple::tuple_codec::serialize_tuple,
     },
 };
 

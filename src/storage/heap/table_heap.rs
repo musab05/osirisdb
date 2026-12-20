@@ -9,18 +9,20 @@ use crate::{
     common::interner::Interner,
     storage::{
         BufferPool, HeapFile, Storage, StorageError, TUPLE_HEADER_SIZE, TupleHeader, TupleInfoMask,
-        log::{
-            log_manager::LogManager,
-            log_record::{LogRecord, RecordType},
+        page::heap::PageFlags,
+        transaction::{
+            lock::{
+                lock_manager::LockManager, lock_mode::RowLockMode, lock_resource::LockResource,
+            },
+            transaction::Transaction,
         },
-        page::table_page::PageFlags,
         tuple::{
             record_id::RecordId,
-            tuple::{deserialize_tuple, serialize_tuple_with_toast},
+            tuple_codec::{deserialize_tuple, serialize_tuple_with_toast},
         },
-        txn::{
-            lock::{lock_manager::LockManager, lock_mode::RowLockMode, resource::LockResource},
-            transaction::Transaction,
+        wal::{
+            wal_manager::LogManager,
+            wal_record::{LogRecord, RecordType},
         },
     },
 };
