@@ -61,7 +61,7 @@ impl SystemCatalog {
             .join(format!("{}.dat", table));
         let hf = HeapFile::open(path)?;
         let mut pool = BufferPool::new(POOL_CAPACITY);
-        pool.register_file(0, hf);
+        pool.register_file(0, hf)?;
         Ok(TableHeap::from_buffer_pool(Arc::new(Mutex::new(pool))))
     }
 

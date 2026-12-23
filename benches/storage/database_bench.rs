@@ -3,7 +3,7 @@ use osirisdb::{
     ast::{DataType, Value},
     catalog::objects::ColumnEntry,
     common::Interner,
-    storage::{BufferPool, Storage, TableHeap, wal::wal_manager::LogManager},
+    storage::{BufferPool, StorageEngine, TableHeap, wal::wal_manager::LogManager},
 };
 use std::{
     hint::black_box,
@@ -15,7 +15,7 @@ fn bench_create_database_dir(c: &mut Criterion) {
     // clean up any leftover from previous runs before starting
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
-    let storage = Storage::new(&tmp).unwrap();
+    let storage = StorageEngine::new(&tmp).unwrap();
 
     let mut counter = 0u64;
     c.bench_function("storage_create_database_dir", |b| {
@@ -33,7 +33,7 @@ fn bench_drop_database_dir(c: &mut Criterion) {
     let tmp = std::env::temp_dir().join("osirisdb_bench_storage_drop");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
-    let storage = Storage::new(&tmp).unwrap();
+    let storage = StorageEngine::new(&tmp).unwrap();
 
     let mut counter = 0u64;
     c.bench_function("storage_drop_database_dir", |b| {
@@ -55,7 +55,7 @@ fn bench_drop_database_dir(c: &mut Criterion) {
 fn bench_table_heap_insert(c: &mut Criterion) {
     let tmp = std::env::temp_dir().join("osirisdb_bench_th_insert");
     let _ = std::fs::remove_dir_all(&tmp);
-    let storage = Storage::new_or_create(&tmp).unwrap();
+    let storage = StorageEngine::new_or_create(&tmp).unwrap();
     std::fs::create_dir_all(storage.schema_path("bench_db", "public")).unwrap();
 
     let mut interner = Interner::new();
@@ -161,7 +161,7 @@ fn bench_aries_recovery(c: &mut Criterion) {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
 
-    let storage = Storage::new_or_create(&tmp).unwrap();
+    let storage = StorageEngine::new_or_create(&tmp).unwrap();
     std::fs::create_dir_all(storage.schema_path("bench_db", "public")).unwrap();
     let table_path = storage.table_path("bench_db", "public", "users").unwrap();
 

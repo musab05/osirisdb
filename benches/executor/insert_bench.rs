@@ -5,7 +5,7 @@ use osirisdb::catalog::CatalogManager;
 use osirisdb::common::interner::Interner;
 use osirisdb::common::symbol::Symbol;
 use osirisdb::executor::Executor;
-use osirisdb::storage::Storage;
+use osirisdb::storage::StorageEngine;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -40,7 +40,7 @@ fn setup_executor_with_table() -> (Executor, Symbol, Symbol, Symbol, Symbol, Tem
     let user_sym = interner.intern("postgres");
 
     let catalog = CatalogManager::new(interner);
-    let storage = Storage::new_or_create(&temp.path).unwrap();
+    let storage = StorageEngine::new_or_create(&temp.path).unwrap();
     let mut executor = Executor::new(catalog, user_sym, storage);
 
     // Create DB

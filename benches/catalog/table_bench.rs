@@ -3,7 +3,7 @@ use osirisdb::ast::{CreateDatabaseStmt, CreateSchemaStmt};
 use osirisdb::catalog::CatalogManager;
 use osirisdb::common::interner::Interner;
 use osirisdb::common::symbol::Symbol;
-use osirisdb::storage::Storage;
+use osirisdb::storage::StorageEngine;
 use std::path::PathBuf;
 
 struct TempDir {
@@ -37,7 +37,7 @@ fn make_manager(n: usize) -> (CatalogManager, Symbol, Symbol, Vec<Symbol>, TempD
         .collect();
     let mut m = CatalogManager::new(interner);
 
-    let storage = Storage::new_or_create(&temp.path).unwrap();
+    let storage = StorageEngine::new_or_create(&temp.path).unwrap();
     storage.create_database_dir("mydb").unwrap();
 
     m.create_database(
@@ -83,7 +83,7 @@ pub fn bench(c: &mut Criterion) {
         b.iter_batched(
             || {
                 let temp = unique_temp_dir();
-                let storage = Storage::new_or_create(&temp.path).unwrap();
+                let storage = StorageEngine::new_or_create(&temp.path).unwrap();
                 storage.create_database_dir("mydb").unwrap();
                 storage.create_schema_dir("mydb", "myschema").unwrap();
 

@@ -22,8 +22,8 @@ use osirisdb::{
     common::{Interner, symbol::Symbol},
     executor::{ExecutionError, ExecutionResult, Executor},
     storage::{
-        BufferPool, FileRegistry, LogManager, RecordId, Storage, TableHeap, TransactionManager,
-        TupleHeader, TupleInfoMask, is_tuple_visible,
+        BufferPool, FileRegistry, LogManager, RecordId, StorageEngine, TableHeap,
+        TransactionManager, TupleHeader, TupleInfoMask, is_tuple_visible,
         transaction::lock::{lock_mode::RowLockMode, lock_resource::LockResource},
     },
 };
@@ -95,7 +95,7 @@ fn test_for_update_blocks_concurrent_update() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
@@ -145,7 +145,7 @@ fn test_for_update_blocks_concurrent_update() {
     let dir_clone = dir.clone();
 
     let handle = thread::spawn(move || {
-        let storage2 = Storage::new_or_create(&dir_clone).unwrap();
+        let storage2 = StorageEngine::new_or_create(&dir_clone).unwrap();
         let mut th2 = TableHeap::open(&storage2, "shop_db", "public", "items").unwrap();
         let mut interner2 = Interner::new();
         let schema2 = vec![
@@ -238,7 +238,7 @@ fn test_for_update_nowait_fails_immediately() {
     ));
 
     let catalog = CatalogManager::new(interner.clone());
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     let mut executor = Executor::new(catalog, user_sym, storage);
 
     setup_test_table(
@@ -367,7 +367,7 @@ fn test_for_update_skip_locked_bypasses_locked_rows() {
     ));
 
     let catalog = CatalogManager::new(interner.clone());
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     let mut executor = Executor::new(catalog, user_sym, storage);
 
     setup_test_table(
@@ -461,7 +461,7 @@ fn test_xmax_is_lock_only_preserves_visibility() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");

@@ -4,7 +4,7 @@ use osirisdb::binder::Binder;
 use osirisdb::catalog::CatalogManager;
 use osirisdb::common::interner::Interner;
 use osirisdb::common::symbol::Symbol;
-use osirisdb::storage::Storage;
+use osirisdb::storage::StorageEngine;
 use std::path::PathBuf;
 
 struct TempDir {
@@ -36,7 +36,7 @@ fn setup_with_n_tables(n: usize) -> (CatalogManager, Symbol, Symbol, Symbol, Sym
     let new_table = interner.intern("new_table");
 
     let mut m = CatalogManager::new(interner);
-    let storage = Storage::new_or_create(&temp.path).unwrap();
+    let storage = StorageEngine::new_or_create(&temp.path).unwrap();
     storage.create_database_dir("mydb").unwrap();
 
     m.create_database(

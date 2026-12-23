@@ -11,7 +11,7 @@ use osirisdb::{
     common::Interner,
     storage::{
         BufferPool, CheckpointData, CheckpointManager, FileRegistry, LogManager, RecordId,
-        RecoveryEngine, Storage, TableHeap, TransactionManager,
+        RecoveryEngine, StorageEngine, TableHeap, TransactionManager,
         transaction::lock::lock_manager::LockManager,
         wal::wal_record::{LogRecord, RecordType},
     },
@@ -149,7 +149,7 @@ fn test_recovery_redo_committed_transaction_when_disk_is_blank() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage.table_path("shop_db", "public", "users").unwrap();
 
@@ -236,7 +236,7 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage.table_path("shop_db", "public", "products").unwrap();
 
@@ -329,7 +329,7 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     // 4. Verify on-disk rows:
     // - Item 1 must be restored to "Phone" (update undone!)
     // - Item 2 must be deleted (insert undone!)
-    let storage_restart = Storage::new(&dir).unwrap();
+    let storage_restart = StorageEngine::new(&dir).unwrap();
     let mut th_recovered =
         TableHeap::open(&storage_restart, "shop_db", "public", "products").unwrap();
     let rows = th_recovered.scan(&schema, &interner).unwrap();
@@ -359,7 +359,7 @@ fn test_recovery_with_checkpoint_redo_and_undo() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage
         .table_path("shop_db", "public", "inventory")
@@ -486,7 +486,7 @@ fn test_storage_clean_shutdown_and_restart_skips_recovery() {
         Arc::clone(&buffer_pool),
     ));
 
-    let mut storage = Storage::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
+    let mut storage = StorageEngine::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
     let ckpt_mgr = Arc::new(CheckpointManager::new(
         Arc::clone(&log_manager),
         Arc::clone(&tm),
@@ -533,7 +533,7 @@ fn test_storage_clean_shutdown_and_restart_skips_recovery() {
     // On restart: initialize new Storage and run recover_if_needed
     let log_manager_restart = Arc::new(LogManager::new(&log_path).unwrap());
     let storage_restart =
-        Storage::with_log_manager(&dir, Arc::clone(&log_manager_restart)).unwrap();
+        StorageEngine::with_log_manager(&dir, Arc::clone(&log_manager_restart)).unwrap();
 
     // recover_if_needed should return Ok(false) (recovery skipped because of clean shutdown marker)
     let recovered = storage_restart
@@ -571,7 +571,7 @@ fn test_storage_crash_triggers_recovery_on_startup() {
         Arc::clone(&buffer_pool),
     ));
 
-    let storage = Storage::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
+    let storage = StorageEngine::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage.table_path("shop_db", "public", "orders").unwrap();
     let file_id = storage.file_registry().register(&table_path).unwrap();
@@ -612,7 +612,7 @@ fn test_storage_crash_triggers_recovery_on_startup() {
     // Restart: No clean shutdown marker exists!
     let log_manager_restart = Arc::new(LogManager::new(&log_path).unwrap());
     let storage_restart =
-        Storage::with_log_manager(&dir, Arc::clone(&log_manager_restart)).unwrap();
+        StorageEngine::with_log_manager(&dir, Arc::clone(&log_manager_restart)).unwrap();
 
     assert!(!storage_restart.has_clean_shutdown_marker());
 

@@ -32,17 +32,17 @@ const SHUTDOWN_MARKER_FILE: &str = "clean_shutdown.marker";
 /// Uses only `std::fs` — no async runtime, no external crates.
 /// All operations are synchronous. Async I/O can be layered on
 /// top later without changing this interface.
-pub struct Storage {
+pub struct StorageEngine {
     /// Root directory where all database data is stored.
     ///
     /// Every database directory lives directly under this path.
-    /// Must exist before `Storage::new` is called.
+    /// Must exist before `StorageEngine::new` is called.
     data_dir: PathBuf,
 
     /// Engiene-level configuration (page_size, buffer pool frames, etc).
     ///
     /// Loaded from `osirisdb.conf` in `data_dir` or caller-supplied via
-    /// [`Storage::with_config`].
+    /// [`StorageEngine::with_config`].
     config: StorageConfig,
 
     /// Central register of open data files, keyed by path.
@@ -67,14 +67,14 @@ pub struct Storage {
 
     /// Optional checkpoint manager.
     ///
-    /// Set via [`Storage::with_checkpoint_manager`] after construction.
-    /// On [`shutdown`](Storage::shutdown) it writes a final checkpoint
+    /// Set via [`StorageEngine::with_checkpoint_manager`] after construction.
+    /// On [`shutdown`](StorageEngine::shutdown) it writes a final checkpoint
     /// record so recovery can skip already-fushed pages.
     checkpoint_manager: Option<Arc<CheckpointManager>>,
 }
 
-impl Storage {
-    /// Creates a new `Storage` instance rooted at `data_dir`.
+impl StorageEngine {
+    /// Creates a new `StorageEngine` instance rooted at `data_dir`.
     ///
     /// # Errors
     ///
@@ -112,7 +112,7 @@ impl Storage {
         Self::build(data_dir, None, None)
     }
 
-    /// Creates a `Storage` instance and creates `data_dir` if it
+    /// Creates a `StorageEngine` instance and creates `data_dir` if it
     /// does not already exist.
     ///
     /// Useful for first-time initialization and tests.
@@ -203,7 +203,7 @@ impl Storage {
         self.schema_path(db_name, schema_name).exists()
     }
 
-    // storage.rs additions
+    // engine.rs additions
     pub fn table_path(&self, db: &str, schema: &str, table: &str) -> Result<PathBuf, StorageError> {
         if !self.database_dir_exists(db) {
             return Err(StorageError::DirectoryNotFound(self.database_path(db)));

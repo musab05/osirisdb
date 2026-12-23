@@ -11,7 +11,8 @@ use osirisdb::{
     catalog::objects::ColumnEntry,
     common::Interner,
     storage::{
-        BufferPool, FileRegistry, LogManager, RecordId, Storage, TableHeap, TransactionManager,
+        BufferPool, FileRegistry, LogManager, RecordId, StorageEngine, TableHeap,
+        TransactionManager,
         transaction::transaction::TxnStatus,
         wal::wal_record::{LogRecord, RecordType},
     },
@@ -106,7 +107,7 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
@@ -233,7 +234,7 @@ fn test_transaction_abort_records_abort_and_removes_from_att() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
@@ -358,7 +359,7 @@ fn test_table_heap_delete_tuple_wal_record_and_chaining() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
@@ -467,7 +468,7 @@ fn test_table_heap_update_tuple_wal_record_and_chaining() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
@@ -574,7 +575,7 @@ fn test_file_registry_mapping_and_table_heap_integration() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let users_path = storage.table_path("shop_db", "public", "users").unwrap();
     let orders_path = storage.table_path("shop_db", "public", "orders").unwrap();

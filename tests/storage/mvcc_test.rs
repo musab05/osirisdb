@@ -9,7 +9,7 @@ use osirisdb::{
     catalog::objects::ColumnEntry,
     common::interner::Interner,
     storage::{
-        BufferPool, Clog, ClogStatus, FileRegistry, LogManager, RecordId, Snapshot, Storage,
+        BufferPool, Clog, ClogStatus, FileRegistry, LogManager, RecordId, Snapshot, StorageEngine,
         TableHeap, TransactionManager, TupleHeader, TupleInfoMask, is_tuple_visible,
     },
 };
@@ -241,7 +241,7 @@ fn test_table_heap_tuple_header_roundtrip() {
 
     let path = temp_dir().join("test_th_mvcc_db");
     let _ = fs::remove_dir_all(&path);
-    let storage = Storage::new_or_create(&path).unwrap();
+    let storage = StorageEngine::new_or_create(&path).unwrap();
     fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
     let mut th = TableHeap::open(&storage, "test_db", "test_schema", "mvcc_table").unwrap();
@@ -421,7 +421,7 @@ fn test_mvcc_table_heap_end_to_end_visibility() {
 
     let dir = temp_dir().join("test_mvcc_e2e");
     let _ = fs::remove_dir_all(&dir);
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     fs::create_dir_all(storage.schema_path("mydb", "public")).unwrap();
 
     let log_path = dir.join("wal.log");

@@ -160,7 +160,7 @@ impl TransactionManager {
                             if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                                 if file_path.exists() {
                                     let hf = HeapFile::open(&file_path)?;
-                                    bp.register_file(record.file_id, hf);
+                                    bp.register_file(record.file_id, hf)?;
                                     bp.pin_page(record.file_id, record.page_id)?
                                 } else {
                                     continue;
@@ -202,7 +202,7 @@ impl TransactionManager {
                             if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                                 if file_path.exists() {
                                     let hf = HeapFile::open(&file_path)?;
-                                    bp.register_file(record.file_id, hf);
+                                    bp.register_file(record.file_id, hf)?;
                                     bp.pin_page(record.file_id, record.page_id)?
                                 } else {
                                     continue;
@@ -244,7 +244,7 @@ impl TransactionManager {
                             if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                                 if file_path.exists() {
                                     let hf = HeapFile::open(&file_path)?;
-                                    bp.register_file(record.file_id, hf);
+                                    bp.register_file(record.file_id, hf)?;
                                     bp.pin_page(record.file_id, record.page_id)?
                                 } else {
                                     continue;

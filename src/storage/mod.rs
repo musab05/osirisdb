@@ -59,4 +59,4 @@ pub use transaction::{
 pub use tuple::{RecordId, TUPLE_HEADER_SIZE, TupleHeader, TupleInfoMask};
 pub use wal::wal_manager::LogManager;
 
-pub use engine::Storage;
+pub use engine::StorageEngine;

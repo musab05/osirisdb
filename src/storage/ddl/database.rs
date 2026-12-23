@@ -1,6 +1,6 @@
-use crate::storage::{Storage, StorageError};
+use crate::storage::{StorageEngine, StorageError};
 
-impl Storage {
+impl StorageEngine {
     /// Creates the on-disk directory structure for a new database.
     ///
     /// # Directory layout created

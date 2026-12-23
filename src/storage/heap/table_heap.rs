@@ -8,7 +8,8 @@ use crate::{
     catalog::objects::ColumnEntry,
     common::interner::Interner,
     storage::{
-        BufferPool, HeapFile, Storage, StorageError, TUPLE_HEADER_SIZE, TupleHeader, TupleInfoMask,
+        BufferPool, HeapFile, StorageEngine, StorageError, TUPLE_HEADER_SIZE, TupleHeader,
+        TupleInfoMask,
         page::heap::PageFlags,
         transaction::{
             lock::{
@@ -35,7 +36,7 @@ pub struct TableHeap {
 
 impl TableHeap {
     pub fn open(
-        storage: &Storage,
+        storage: &StorageEngine,
         db_name: &str,
         schema_name: &str,
         table_name: &str,
@@ -49,7 +50,7 @@ impl TableHeap {
         buffer_pool
             .lock()
             .unwrap()
-            .register_file(file_id, heap_file);
+            .register_file(file_id, heap_file)?;
         Ok(Self {
             buffer_pool,
             toast_file: None,
@@ -68,7 +69,7 @@ impl TableHeap {
     /// Opens or lazily initializes the toast file for this table heap.
     pub fn get_or_open_toast_file(
         &mut self,
-        storage: &Storage,
+        storage: &StorageEngine,
         db_name: &str,
         schema_name: &str,
         table_name: &str,

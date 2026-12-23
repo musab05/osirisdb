@@ -4,7 +4,7 @@ mod tests {
     use osirisdb::catalog::objects::ColumnEntry;
     use osirisdb::common::Interner;
     use osirisdb::storage::tuple::tuple_codec::{deserialize_tuple, serialize_tuple};
-    use osirisdb::storage::{BufferPool, HeapFile, Storage, StorageError, TableHeap};
+    use osirisdb::storage::{BufferPool, HeapFile, StorageEngine, StorageError, TableHeap};
     use std::env;
     use std::path::{Path, PathBuf};
 
@@ -128,7 +128,7 @@ mod tests {
         rm(&path);
         let hf = HeapFile::open(&path).unwrap();
         let mut bp = BufferPool::new(capacity);
-        bp.register_file(0, hf);
+        bp.register_file(0, hf).unwrap();
         (bp, path)
     }
 
@@ -361,7 +361,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
         }
 
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let mut th = TableHeap::open(&storage, "test_db", "test_schema", "test_table").unwrap();
@@ -450,7 +450,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
         }
 
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let mut th = TableHeap::open(&storage, "test_db", "test_schema", "test_table").unwrap();
@@ -488,7 +488,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
         }
 
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let mut th = TableHeap::open(&storage, "test_db", "test_schema", "toast_table").unwrap();
@@ -542,7 +542,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
         }
 
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let log_path = path.join("test_wal.log");
@@ -594,7 +594,7 @@ mod tests {
         let hf = HeapFile::open(&p).unwrap();
 
         let mut bp = BufferPool::new(4);
-        bp.register_file(0, hf);
+        bp.register_file(0, hf).unwrap();
 
         let (page_id, frame_id) = bp.new_page(0).unwrap();
 
@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn storage_loads_config_from_osirisdb_conf() {
-        use osirisdb::storage::Storage;
+        use osirisdb::storage::StorageEngine;
         use std::fs;
 
         let dir = tmp("storage_conf_test");
@@ -644,7 +644,7 @@ mod tests {
         "#;
         fs::write(dir.join("osirisdb.conf"), conf_content).unwrap();
 
-        let storage = Storage::new(&dir).unwrap();
+        let storage = StorageEngine::new(&dir).unwrap();
         assert_eq!(storage.config().shared_buffers, 16 * 1024 * 1024);
         assert_eq!(storage.config().wal_buffers, 8 * 1024 * 1024);
         assert_eq!(storage.config().checkpoint.timeout.as_secs(), 900);
@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn storage_with_explicit_config() {
-        use osirisdb::storage::{Storage, StorageConfig};
+        use osirisdb::storage::{StorageConfig, StorageEngine};
         use std::fs;
 
         let dir = tmp("storage_explicit_conf");
@@ -667,7 +667,7 @@ mod tests {
         config.shared_buffers = 64 * 1024 * 1024;
         config.bgwriter.lru_maxpages = 500;
 
-        let storage = Storage::with_config(&dir, config).unwrap();
+        let storage = StorageEngine::with_config(&dir, config).unwrap();
         assert_eq!(storage.config().shared_buffers, 64 * 1024 * 1024);
         assert_eq!(storage.config().bgwriter.lru_maxpages, 500);
 

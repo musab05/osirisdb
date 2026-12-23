@@ -5,7 +5,7 @@ use crate::{
     common::Interner,
     executor::{ExecutionResult, Executor},
     parser::Parser,
-    storage::Storage,
+    storage::StorageEngine,
 };
 use std::time::Instant;
 
@@ -53,7 +53,7 @@ fn bench_run(n: usize) {
     let current_db = catalog.interner.intern("benchdb");
     let public_schema = catalog.interner.intern("public");
 
-    let storage = match Storage::new_or_create("./bench_data") {
+    let storage = match StorageEngine::new_or_create("./bench_data") {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Storage error: {}", e);

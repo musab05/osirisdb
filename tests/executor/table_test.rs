@@ -6,13 +6,13 @@ use osirisdb::catalog::CatalogManager;
 use osirisdb::common::interner::Interner;
 use osirisdb::common::symbol::Symbol;
 use osirisdb::executor::{ExecutionResult, Executor};
-use osirisdb::storage::Storage;
+use osirisdb::storage::StorageEngine;
 use std::path::PathBuf;
 
 static TEST_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn setup(names: &[&str]) -> (Executor, Vec<Symbol>, PathBuf) {
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let symbols: Vec<Symbol> = names.iter().map(|n| interner.intern(n)).collect();
     let catalog = CatalogManager::new(interner);
     let session = symbols[symbols.len() - 1];
@@ -22,7 +22,7 @@ fn setup(names: &[&str]) -> (Executor, Vec<Symbol>, PathBuf) {
     let _ = std::fs::remove_dir_all(&tmp_path);
     std::fs::create_dir_all(&tmp_path).unwrap();
 
-    let storage = Storage::new_or_create(&tmp_path).unwrap();
+    let storage = StorageEngine::new_or_create(&tmp_path).unwrap();
     let executor = Executor::new(catalog, session, storage);
     (executor, symbols, tmp_path)
 }
@@ -169,20 +169,20 @@ fn test_execute_table_if_not_exists() {
 
 #[test]
 fn test_execute_table_creates_file() {
-    use osirisdb::storage::Storage;
+    use osirisdb::storage::StorageEngine;
 
     let tmp = std::env::temp_dir().join("osirisdb_test_create_table");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
 
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let db = interner.intern("mydb");
     let schema = interner.intern("myschema");
     let table = interner.intern("mytable");
     let col = interner.intern("col1");
     let session = interner.intern("postgres");
     let catalog = CatalogManager::new(interner);
-    let storage = Storage::new(&tmp).unwrap();
+    let storage = StorageEngine::new(&tmp).unwrap();
     let mut executor = Executor::new(catalog, session, storage);
 
     // Create database and schema

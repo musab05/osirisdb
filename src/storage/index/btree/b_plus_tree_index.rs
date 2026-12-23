@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::storage::{
-    BufferPool, HeapFile, Storage, StorageError, page::IndexPage, tuple::record_id::RecordId,
+    BufferPool, HeapFile, StorageEngine, StorageError, page::IndexPage, tuple::record_id::RecordId,
 };
 
 /// Page 0 of every index file — never used as a tree node.
@@ -63,7 +63,7 @@ impl BPlusTreeIndex {
     /// Opens a standalone index (owns its own buffer pool). Use `open` when
     /// sharing a pool with a table's other indexes.
     pub fn open_standalone(
-        storage: &Storage,
+        storage: &StorageEngine,
         db: &str,
         schema: &str,
         index_name: &str,
