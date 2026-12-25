@@ -4,5 +4,5 @@ pub mod raw_page;
 
 pub mod heap;
 
-pub use heap::{PageFlags, TablePage};
+pub use heap::{HeapPage, PageFlags};
 pub use index_page::IndexPage;

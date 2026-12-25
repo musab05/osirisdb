@@ -1,7 +1,7 @@
 use crate::storage::{
     RelationFile, StorageError,
     page::{
-        TablePage,
+        HeapPage,
         page_header::{HEADER_SIZE, PageType},
         raw_page::PAGE_SIZE,
     },
@@ -39,7 +39,7 @@ impl ToastManager {
             }
 
             // Create and construct the overflow page
-            let mut page = TablePage::new(page_id);
+            let mut page = HeapPage::new(page_id);
             page.set_page_type(PageType::Overflow);
 
             let byte_ref = page.as_bytes_mut();

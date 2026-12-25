@@ -400,9 +400,9 @@ mod tests {
 
     #[test]
     fn crc32c_checksum_verification_and_corruption_detection() {
-        use osirisdb::storage::page::TablePage;
+        use osirisdb::storage::page::HeapPage;
 
-        let mut page = TablePage::new(1);
+        let mut page = HeapPage::new(1);
         page.insert_tuple(b"checksum payload test").unwrap();
         page.compute_checksum();
 
@@ -419,9 +419,9 @@ mod tests {
 
     #[test]
     fn table_page_fragmentation_and_compaction() {
-        use osirisdb::storage::page::{PageFlags, TablePage};
+        use osirisdb::storage::page::{HeapPage, PageFlags};
 
-        let mut page = TablePage::new(0);
+        let mut page = HeapPage::new(0);
         let s0 = page.insert_tuple(b"row zero").unwrap();
         let s1 = page.insert_tuple(b"row one to be deleted").unwrap();
         let s2 = page.insert_tuple(b"row two").unwrap();

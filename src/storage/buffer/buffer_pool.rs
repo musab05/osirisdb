@@ -6,10 +6,10 @@ use std::{
 };
 
 use crate::storage::{
-    disk::RelationFile, error::StorageError, page::TablePage, wal::wal_manager::LogManager,
+    disk::RelationFile, error::StorageError, page::HeapPage, wal::wal_manager::LogManager,
 };
 
-/// A fixed-capacity in-memory cache of [`TablePage`]s backed by one or more
+/// A fixed-capacity in-memory cache of [`HeapPage`]s backed by one or more
 /// [`RelationFile`]s.
 ///
 /// # Why a buffer pool exists
@@ -23,8 +23,8 @@ use crate::storage::{
 /// # Frames
 ///
 /// The pool owns a fixed array of `capacity` slots called *frames*
-/// (`frames: Vec<Option<TablePage>>`). Each frame either holds a cached
-/// [`TablePage`] or is empty (`None`). Every cached page is tracked in
+/// (`frames: Vec<Option<HeapPage>>`). Each frame either holds a cached
+/// [`HeapPage`] or is empty (`None`). Every cached page is tracked in
 /// `page_table` which maps `(file_id, page_id) → frame_index` for O(1)
 /// cache lookups.
 ///
@@ -72,7 +72,7 @@ pub struct BufferPool {
     relation_files: HashMap<u32, RelationFile>,
 
     /// The frame array — each slot holds one cached page or is empty.
-    frames: Vec<Option<TablePage>>,
+    frames: Vec<Option<HeapPage>>,
 
     /// Maps `(file_id, page_id) → frame_index` for O(1) cache-hit detection.
     page_table: HashMap<(u32, u32), usize>,
@@ -240,7 +240,7 @@ impl BufferPool {
     ///
     /// Panics if `frame_id` is out of range or the frame is empty (i.e.
     /// the caller forgot to pin the page first).
-    pub fn get_page(&self, frame_id: usize) -> &TablePage {
+    pub fn get_page(&self, frame_id: usize) -> &HeapPage {
         self.frames[frame_id]
             .as_ref()
             .expect("frame is empty — did you forget to pin the page?")
@@ -256,7 +256,7 @@ impl BufferPool {
     /// # Panics
     ///
     /// Panics if `frame_id` is out of range or the frame is empty.
-    pub fn get_page_mut(&mut self, frame_id: usize) -> &mut TablePage {
+    pub fn get_page_mut(&mut self, frame_id: usize) -> &mut HeapPage {
         // Mark dirty immediately — the caller is about to modify the page.
         self.dirty_flag[frame_id] = true;
         self.frames[frame_id]
@@ -472,7 +472,7 @@ impl BufferPool {
         &mut self,
         frame_a: usize,
         frame_b: usize,
-    ) -> (&mut TablePage, &mut TablePage) {
+    ) -> (&mut HeapPage, &mut HeapPage) {
         // Enforce distinct frames to protect aliasing invariants
         assert!(
             frame_a != frame_b,

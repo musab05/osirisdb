@@ -41,11 +41,11 @@ pub use crate::storage::page::raw_page::PAGE_SIZE;
 /// identifier (`slot_id`) that other parts of the engine (indexes, the
 /// buffer pool, MVCC version chains) can reference even if the tuple's
 /// bytes later move during compaction.
-pub struct TablePage<T = [u8; PAGE_SIZE]> {
+pub struct HeapPage<T = [u8; PAGE_SIZE]> {
     pub(crate) data: T,
 }
 
-impl TablePage<[u8; PAGE_SIZE]> {
+impl HeapPage<[u8; PAGE_SIZE]> {
     /// Creates a new, empty owned page with the given `page_id`.
     ///
     /// Initializes the header so that:
@@ -82,14 +82,14 @@ impl TablePage<[u8; PAGE_SIZE]> {
     }
 }
 
-impl<T> TablePage<T> {
+impl<T> HeapPage<T> {
     /// Creates a view of a page wrapping existing storage (e.g. `&[u8]` or `&mut [u8]`).
     pub fn new_view(data: T) -> Self {
         Self { data }
     }
 }
 
-impl<T: AsRef<[u8]>> TablePage<T> {
+impl<T: AsRef<[u8]>> HeapPage<T> {
     // ─────────────────────────────────────────────────────────────────
     // Header accessors
     // ─────────────────────────────────────────────────────────────────
@@ -218,7 +218,7 @@ impl<T: AsRef<[u8]>> TablePage<T> {
     }
 }
 
-impl<T: AsRef<[u8]> + AsMut<[u8]>> TablePage<T> {
+impl<T: AsRef<[u8]> + AsMut<[u8]>> HeapPage<T> {
     pub fn get_tuple_mut(&mut self, slot_id: u16) -> Option<&mut [u8]> {
         let (offset, length) = self.read_slot(slot_id)?;
         if length == 0 {
@@ -450,19 +450,19 @@ impl<T: AsRef<[u8]> + AsMut<[u8]>> TablePage<T> {
     }
 }
 
-impl<T: AsRef<[u8]>> AsRef<[u8]> for TablePage<T> {
+impl<T: AsRef<[u8]>> AsRef<[u8]> for HeapPage<T> {
     fn as_ref(&self) -> &[u8] {
         self.data.as_ref()
     }
 }
 
-impl<T: AsMut<[u8]>> AsMut<[u8]> for TablePage<T> {
+impl<T: AsMut<[u8]>> AsMut<[u8]> for HeapPage<T> {
     fn as_mut(&mut self) -> &mut [u8] {
         self.data.as_mut()
     }
 }
 
-impl<T: AsRef<[u8]>> TablePage<T> {
+impl<T: AsRef<[u8]>> HeapPage<T> {
     /// Calculates space wasted by deleted tuples (fragmentation).
     ///
     /// This is the total byte size of tuples that were marked as deleted (`length == 0`)

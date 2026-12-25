@@ -6,7 +6,7 @@ use std::{
 
 use crate::storage::{
     error::StorageError,
-    page::{TablePage, heap::PAGE_SIZE},
+    page::{HeapPage, heap::PAGE_SIZE},
 };
 
 /// A disk-backed sequence of fixed-size pages for one table.
@@ -114,7 +114,7 @@ impl RelationFile {
     /// Allocates a new page at the end of the file and returns its `page_id`.
     pub fn allocate_page(&mut self) -> Result<u32, StorageError> {
         let page_id = self.num_pages;
-        let page = TablePage::new(page_id);
+        let page = HeapPage::new(page_id);
 
         self.seek_to(page_id)?;
         self.file
@@ -131,7 +131,7 @@ impl RelationFile {
     ///
     /// Returns [`StorageError::PageOutOfBounds`] if `page_id >= num_pages`.
     /// Returns [`StorageError::Io`] if the seek or read fails.
-    pub fn read_page(&mut self, page_id: u32) -> Result<TablePage, StorageError> {
+    pub fn read_page(&mut self, page_id: u32) -> Result<HeapPage, StorageError> {
         if page_id >= self.num_pages {
             return Err(StorageError::PageOutOfBounds {
                 page_id,
@@ -150,7 +150,7 @@ impl RelationFile {
             .read_exact(&mut buf)
             .map_err(|e| StorageError::io(&self.path, e))?;
 
-        Ok(TablePage::from_bytes(buf))
+        Ok(HeapPage::from_bytes(buf))
     }
 
     /// Writes `page` to its position in the data file.
@@ -161,7 +161,7 @@ impl RelationFile {
     /// Durability is ensured by the global [`LogManager`] WAL — the
     /// [`BufferPool`] enforces `page_lsn <= flushed_lsn` before any
     /// dirty page hits disk. Call [`Self::sync()`] to force an `fsync`.
-    pub fn write_page(&mut self, page_id: u32, page: &TablePage) -> Result<(), StorageError> {
+    pub fn write_page(&mut self, page_id: u32, page: &HeapPage) -> Result<(), StorageError> {
         if page_id >= self.num_pages {
             return Err(StorageError::PageOutOfBounds {
                 page_id,
@@ -184,7 +184,7 @@ impl RelationFile {
     pub fn write_page_durable(
         &mut self,
         page_id: u32,
-        page: &TablePage,
+        page: &HeapPage,
     ) -> Result<(), StorageError> {
         self.write_page(page_id, page)?;
         self.file
