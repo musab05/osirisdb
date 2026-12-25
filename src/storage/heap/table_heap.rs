@@ -8,7 +8,7 @@ use crate::{
     catalog::objects::ColumnEntry,
     common::interner::Interner,
     storage::{
-        BufferPool, HeapFile, StorageEngine, StorageError, TUPLE_HEADER_SIZE, TupleHeader,
+        BufferPool, RelationFile, StorageEngine, StorageError, TUPLE_HEADER_SIZE, TupleHeader,
         TupleInfoMask,
         page::heap::PageFlags,
         transaction::{
@@ -30,7 +30,7 @@ use crate::{
 
 pub struct TableHeap {
     buffer_pool: Arc<Mutex<BufferPool>>,
-    toast_file: Option<HeapFile>, // Lazily opened on demand
+    toast_file: Option<RelationFile>, // Lazily opened on demand
     file_id: u32,
 }
 
@@ -42,7 +42,7 @@ impl TableHeap {
         table_name: &str,
     ) -> Result<Self, StorageError> {
         let path = storage.table_path(db_name, schema_name, table_name)?;
-        let heap_file = HeapFile::open(&path)?;
+        let heap_file = RelationFile::open(&path)?;
 
         let file_id = storage.file_registry().register(&path)?;
 
@@ -73,10 +73,10 @@ impl TableHeap {
         db_name: &str,
         schema_name: &str,
         table_name: &str,
-    ) -> Result<&mut HeapFile, StorageError> {
+    ) -> Result<&mut RelationFile, StorageError> {
         if self.toast_file.is_none() {
             let toast_path = storage.toast_path(db_name, schema_name, table_name)?;
-            let toast_file = HeapFile::open(toast_path)?;
+            let toast_file = RelationFile::open(toast_path)?;
             self.toast_file = Some(toast_file);
         }
 

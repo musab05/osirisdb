@@ -5,7 +5,7 @@ use crate::{
     catalog::objects::ColumnEntry,
     common::interner::Interner,
     storage::{
-        HeapFile,
+        RelationFile,
         error::StorageError,
         overflow::overflow_manager::ToastManager,
         overflow::overflow_pointer::{
@@ -104,7 +104,7 @@ pub fn serialize_tuple_with_toast(
     schema: &[ColumnEntry],
     values: &[Value],
     interner: &Interner,
-    toast_file: Option<&mut HeapFile>,
+    toast_file: Option<&mut RelationFile>,
 ) -> Result<(Vec<u8>, bool), StorageError> {
     // Returns (bytes, has_toast_flag)
     let raw_bytes = serialize_tuple(schema, values, interner)?;
@@ -193,7 +193,7 @@ pub fn deserialize_tuple_with_toast(
     schema: &[ColumnEntry],
     data: &[u8],
     interner: &Interner,
-    mut toast_file: Option<&mut HeapFile>,
+    mut toast_file: Option<&mut RelationFile>,
 ) -> Result<Vec<Value>, StorageError> {
     let col_count = schema.len();
     let bitmap_bytes = bitmap_size(col_count);
@@ -229,7 +229,7 @@ pub fn decode_value_with_toast(
     data_type: &DataType,
     data: &[u8],
     interner: &Interner,
-    toast_file: Option<&mut HeapFile>,
+    toast_file: Option<&mut RelationFile>,
 ) -> Result<(Value, usize), StorageError> {
     match data_type {
         DataType::VarChar(_) | DataType::Char(_) | DataType::Text => {

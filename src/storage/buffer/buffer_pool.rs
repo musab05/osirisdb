@@ -6,11 +6,11 @@ use std::{
 };
 
 use crate::storage::{
-    disk::HeapFile, error::StorageError, page::TablePage, wal::wal_manager::LogManager,
+    disk::RelationFile, error::StorageError, page::TablePage, wal::wal_manager::LogManager,
 };
 
 /// A fixed-capacity in-memory cache of [`TablePage`]s backed by one or more
-/// [`HeapFile`]s.
+/// [`RelationFile`]s.
 ///
 /// # Why a buffer pool exists
 ///
@@ -57,19 +57,19 @@ use crate::storage::{
 ///
 /// # Multi-file support
 ///
-/// Multiple [`HeapFile`]s are registered via
+/// Multiple [`RelationFile`]s are registered via
 /// [`register_file`](Self::register_file) and share the same frame pool.
 /// Pages are addressed by the composite key `(file_id, page_id)`.
 /// `BufferPool` is the **only** component that should call
-/// `HeapFile::read_page` / `write_page` directly — all higher layers
+/// `RelationFile::read_page` / `write_page` directly — all higher layers
 /// (tuple scanner, `INSERT` executor, etc.) go through the buffer pool.
 pub struct BufferPool {
-    /// Open [`HeapFile`]s keyed by `file_id`.
+    /// Open [`RelationFile`]s keyed by `file_id`.
     ///
     /// All disk reads and writes go through these files. Files are
     /// registered with [`register_file`](Self::register_file) and
     /// removed with [`unregister_file`](Self::unregister_file).
-    heap_files: HashMap<u32, HeapFile>,
+    relation_files: HashMap<u32, RelationFile>,
 
     /// The frame array — each slot holds one cached page or is empty.
     frames: Vec<Option<TablePage>>,
@@ -120,7 +120,7 @@ impl BufferPool {
     /// [`Self::new_page`].
     pub fn new(capacity: usize) -> Self {
         Self {
-            heap_files: HashMap::new(),
+            relation_files: HashMap::new(),
             frames: (0..capacity).map(|_| None).collect(),
             page_table: HashMap::new(),
             frame_to_page: vec![None; capacity],
@@ -171,7 +171,7 @@ impl BufferPool {
         // Find a frame to load the page into.
         let frame_id = self.find_or_evict()?;
         let heap_file = self
-            .heap_files
+            .relation_files
             .get_mut(&file_id)
             .ok_or(StorageError::UnknownFile(file_id))?;
 
@@ -217,7 +217,7 @@ impl BufferPool {
         // Allocate the page on disk first so `num_pages` is up to date
         // before `pin_page` checks bounds.
         let heap_file = self
-            .heap_files
+            .relation_files
             .get_mut(&file_id)
             .ok_or(StorageError::UnknownFile(file_id))?;
 
@@ -323,7 +323,7 @@ impl BufferPool {
             let write_result = {
                 let page = self.frames[frame_id].as_mut().expect("frame not found");
                 page.compute_checksum();
-                match self.heap_files.get_mut(&file_id) {
+                match self.relation_files.get_mut(&file_id) {
                     Some(heap_file) => heap_file.write_page(page_id, page),
                     None => Err(StorageError::UnknownFile(file_id)),
                 }
@@ -340,7 +340,7 @@ impl BufferPool {
 
         if last_err.is_none() {
             for file_id in files_written {
-                if let Some(heap_file) = self.heap_files.get_mut(&file_id) {
+                if let Some(heap_file) = self.relation_files.get_mut(&file_id) {
                     heap_file.sync()?;
                 }
             }
@@ -416,7 +416,7 @@ impl BufferPool {
             // Write the dirty page back to disk before discarding it.
             if let Some(page) = &mut self.frames[frame_id] {
                 let heap_file = self
-                    .heap_files
+                    .relation_files
                     .get_mut(&file_id)
                     .expect("file not registered");
 
@@ -446,7 +446,7 @@ impl BufferPool {
     /// Returns [`StorageError::UnknownFile`] if `file_id` has not been
     /// registered with [`register_file`](Self::register_file).
     pub fn num_pages(&self, file_id: u32) -> Result<u32, StorageError> {
-        self.heap_files
+        self.relation_files
             .get(&file_id)
             .map(|hf| hf.num_pages)
             .ok_or(StorageError::UnknownFile(file_id))
@@ -497,7 +497,7 @@ impl BufferPool {
         }
     }
 
-    /// Registers an already-opened HeapFile under `file_id`.
+    /// Registers an already-opened RelationFile under `file_id`.
     ///
     /// Registration rules:
     /// - If the ID does not exist, register the file.
@@ -505,18 +505,22 @@ impl BufferPool {
     ///   registration and discard the newly supplied handle.
     /// - If the ID refers to a different physical file, return an error.
     ///
-    /// A registered HeapFile is never silently replaced.
-    pub fn register_file(&mut self, file_id: u32, heap_file: HeapFile) -> Result<(), StorageError> {
+    /// A registered RelationFile is never silently replaced.
+    pub fn register_file(
+        &mut self,
+        file_id: u32,
+        heap_file: RelationFile,
+    ) -> Result<(), StorageError> {
         let new_path =
             canonicalize(heap_file.path()).map_err(|e| StorageError::io(heap_file.path(), e))?;
 
-        if let Some(existing_file) = self.heap_files.get(&file_id) {
+        if let Some(existing_file) = self.relation_files.get(&file_id) {
             let existing_path = canonicalize(existing_file.path())
                 .map_err(|e| StorageError::io(existing_file.path(), e))?;
 
             if existing_path == new_path {
                 // Already registered to the same physical file.
-                // Keep the original HeapFile handle.
+                // Keep the original RelationFile handle.
                 return Ok(());
             }
 
@@ -528,7 +532,7 @@ impl BufferPool {
         }
 
         // ID is not registered. Safe to insert.
-        self.heap_files.insert(file_id, heap_file);
+        self.relation_files.insert(file_id, heap_file);
 
         Ok(())
     }
@@ -540,9 +544,9 @@ impl BufferPool {
         if old_id == new_id {
             return;
         }
-        // Move the HeapFile entry
-        if let Some(hf) = self.heap_files.remove(&old_id) {
-            self.heap_files.insert(new_id, hf);
+        // Move the RelationFile entry
+        if let Some(hf) = self.relation_files.remove(&old_id) {
+            self.relation_files.insert(new_id, hf);
         }
         // Re-key every page_table entry for old_id
         let old_keys: Vec<(u32, u32)> = self
@@ -568,7 +572,7 @@ impl BufferPool {
         file_id: u32,
         log_manager: Option<&LogManager>,
     ) -> Result<(), StorageError> {
-        if !self.heap_files.contains_key(&file_id) {
+        if !self.relation_files.contains_key(&file_id) {
             return Err(StorageError::UnknownFile(file_id));
         }
 
@@ -604,8 +608,8 @@ impl BufferPool {
             }
         }
 
-        // Remove the HeapFile registration.
-        self.heap_files.remove(&file_id);
+        // Remove the RelationFile registration.
+        self.relation_files.remove(&file_id);
         Ok(())
     }
 
@@ -654,7 +658,7 @@ impl BufferPool {
             let write_result = {
                 let page = self.frames[frame_id].as_mut().expect("frame not found");
                 page.compute_checksum();
-                match self.heap_files.get_mut(&file_id) {
+                match self.relation_files.get_mut(&file_id) {
                     Some(heap_file) => heap_file.write_page(page_id, page),
                     None => Err(StorageError::UnknownFile(file_id)),
                 }
@@ -672,7 +676,7 @@ impl BufferPool {
         // Only checkpoint (truncate WAL) if nothing failed — a failed write
         // means the WAL is still the only durable record of that page.
         if last_err.is_none() && any_written {
-            if let Some(heap_file) = self.heap_files.get_mut(&file_id) {
+            if let Some(heap_file) = self.relation_files.get_mut(&file_id) {
                 heap_file.sync()?;
             }
         }

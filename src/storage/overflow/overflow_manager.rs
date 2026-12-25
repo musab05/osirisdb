@@ -1,5 +1,5 @@
 use crate::storage::{
-    HeapFile, StorageError,
+    RelationFile, StorageError,
     page::{
         TablePage,
         page_header::{HEADER_SIZE, PageType},
@@ -17,7 +17,10 @@ impl ToastManager {
     /// Writes a large byte slice into chained overflow pages in `toast_file`.
     ///
     /// Returns the `first_page_id` of the overflow chain.
-    pub fn write_payload(toast_file: &mut HeapFile, payload: &[u8]) -> Result<u32, StorageError> {
+    pub fn write_payload(
+        toast_file: &mut RelationFile,
+        payload: &[u8],
+    ) -> Result<u32, StorageError> {
         let total_len = payload.len() as u32;
         let mut offset = 0;
         let mut chunk_index = 0u16;
@@ -74,7 +77,7 @@ impl ToastManager {
 
     /// Reads and reassembles a full TOAST payload by traversing the page chain starting at `first_page_id`.
     pub fn read_payload(
-        toast_file: &mut HeapFile,
+        toast_file: &mut RelationFile,
         first_page_id: u32,
     ) -> Result<Vec<u8>, StorageError> {
         let mut result = Vec::new();

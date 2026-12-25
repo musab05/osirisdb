@@ -11,7 +11,7 @@ use crate::storage::{
 
 /// A disk-backed sequence of fixed-size pages for one table.
 ///
-/// A `HeapFile` wraps a single `std::fs::File` and treats it as a flat
+/// A `RelationFile` wraps a single `std::fs::File` and treats it as a flat
 /// array of `PAGE_SIZE`-byte blocks, indexed by a `u32` page id:
 ///
 /// ```text
@@ -31,15 +31,15 @@ use crate::storage::{
 ///
 /// Every `read_page`/`write_page` call goes directly to the OS via
 /// `seek` + `read_exact` / `write_all`. There is no caching. The buffer
-/// pool (Stage 3) will sit in front of `HeapFile` and avoid redundant I/O
+/// pool (Stage 3) will sit in front of `RelationFile` and avoid redundant I/O
 /// by keeping frequently-used pages in memory.
 ///
-/// # One `HeapFile` per table
+/// # One `RelationFile` per table
 ///
 /// Each table's data lives in its own `.dat` file, created by
 /// [`crate::storage::Storage::create_table_file`]. The path passed to
-/// [`HeapFile::open`] should point to that file.
-pub struct HeapFile {
+/// [`RelationFile::open`] should point to that file.
+pub struct RelationFile {
     /// The open file handle — kept open for the lifetime of the struct.
     file: File,
 
@@ -54,7 +54,7 @@ pub struct HeapFile {
     pub num_pages: u32,
 }
 
-impl HeapFile {
+impl RelationFile {
     /// Opens (or creates) the heap file at `path`.
     ///
     /// If the file does not exist it is created empty (`num_pages = 0`).

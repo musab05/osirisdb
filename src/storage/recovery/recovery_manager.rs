@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::storage::{
-    CheckpointData, FileRegistry, HeapFile, LogManager, StorageError,
+    CheckpointData, FileRegistry, LogManager, RelationFile, StorageError,
     wal::wal_record::{LogRecord, RecordType},
 };
 
@@ -173,7 +173,7 @@ impl RecoveryEngine {
                 continue;
             }
 
-            let mut heap_file = HeapFile::open(&file_path)?;
+            let mut heap_file = RelationFile::open(&file_path)?;
 
             // If the page doesn't exist yet on disk (e.g. newly allocated before crash), allocate pages
             while heap_file.num_pages <= record.page_id {
@@ -244,7 +244,7 @@ impl RecoveryEngine {
                     // Undo Insert: Delete the inserted tuple from the page
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
-                            let mut heap_file = HeapFile::open(&file_path)?;
+                            let mut heap_file = RelationFile::open(&file_path)?;
                             if record.page_id < heap_file.num_pages {
                                 let mut page = heap_file.read_page(record.page_id)?;
                                 page.delete_tuple(record.offset);
@@ -272,7 +272,7 @@ impl RecoveryEngine {
                     // Undo Delete: Re-insert the old tuple (before_image)
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
-                            let mut heap_file = HeapFile::open(&file_path)?;
+                            let mut heap_file = RelationFile::open(&file_path)?;
                             if record.page_id < heap_file.num_pages {
                                 let mut page = heap_file.read_page(record.page_id)?;
                                 page.insert_tuple(&record.before_image);
@@ -300,7 +300,7 @@ impl RecoveryEngine {
                     // Undo Update: Delete the updated tuple (after_image) and restore before_image
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
-                            let mut heap_file = HeapFile::open(&file_path)?;
+                            let mut heap_file = RelationFile::open(&file_path)?;
                             if record.page_id < heap_file.num_pages {
                                 let mut page = heap_file.read_page(record.page_id)?;
                                 // `update_tuple` / `redo` deletes `record.offset` and inserts

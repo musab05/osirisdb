@@ -4,7 +4,7 @@ mod tests {
     use osirisdb::catalog::objects::ColumnEntry;
     use osirisdb::common::Interner;
     use osirisdb::storage::tuple::tuple_codec::{deserialize_tuple, serialize_tuple};
-    use osirisdb::storage::{BufferPool, HeapFile, StorageEngine, StorageError, TableHeap};
+    use osirisdb::storage::{BufferPool, RelationFile, StorageEngine, StorageError, TableHeap};
     use std::env;
     use std::path::{Path, PathBuf};
 
@@ -28,7 +28,7 @@ mod tests {
     fn fresh_file_has_zero_pages() {
         let p = tmp("fresh");
         rm(&p);
-        let hf = HeapFile::open(&p).unwrap();
+        let hf = RelationFile::open(&p).unwrap();
         assert_eq!(hf.num_pages, 0);
         rm(&p);
     }
@@ -37,7 +37,7 @@ mod tests {
     fn allocate_increments_num_pages() {
         let p = tmp("alloc");
         rm(&p);
-        let mut hf = HeapFile::open(&p).unwrap();
+        let mut hf = RelationFile::open(&p).unwrap();
         assert_eq!(hf.allocate_page().unwrap(), 0);
         assert_eq!(hf.allocate_page().unwrap(), 1);
         assert_eq!(hf.allocate_page().unwrap(), 2);
@@ -49,7 +49,7 @@ mod tests {
     fn write_and_read_round_trip() {
         let p = tmp("roundtrip");
         rm(&p);
-        let mut hf = HeapFile::open(&p).unwrap();
+        let mut hf = RelationFile::open(&p).unwrap();
         let page_id = hf.allocate_page().unwrap();
 
         let mut page = hf.read_page(page_id).unwrap();
@@ -68,7 +68,7 @@ mod tests {
 
         let slot;
         {
-            let mut hf = HeapFile::open(&p).unwrap();
+            let mut hf = RelationFile::open(&p).unwrap();
             let page_id = hf.allocate_page().unwrap();
             let mut page = hf.read_page(page_id).unwrap();
             slot = page.insert_tuple(b"persisted tuple").unwrap();
@@ -76,7 +76,7 @@ mod tests {
         } // file handle dropped / closed here
 
         {
-            let mut hf = HeapFile::open(&p).unwrap();
+            let mut hf = RelationFile::open(&p).unwrap();
             assert_eq!(hf.num_pages, 1); // recomputed from file length on reopen
             let page = hf.read_page(0).unwrap();
             assert_eq!(page.get_tuple(slot), Some(&b"persisted tuple"[..]));
@@ -89,7 +89,7 @@ mod tests {
     fn read_out_of_bounds_errors() {
         let p = tmp("oob");
         rm(&p);
-        let mut hf = HeapFile::open(&p).unwrap();
+        let mut hf = RelationFile::open(&p).unwrap();
         assert!(matches!(
             hf.read_page(0),
             Err(StorageError::PageOutOfBounds { .. })
@@ -101,7 +101,7 @@ mod tests {
     fn multiple_pages_are_independent() {
         let p = tmp("multi");
         rm(&p);
-        let mut hf = HeapFile::open(&p).unwrap();
+        let mut hf = RelationFile::open(&p).unwrap();
         let p0 = hf.allocate_page().unwrap();
         let p1 = hf.allocate_page().unwrap();
 
@@ -126,7 +126,7 @@ mod tests {
     fn make_pool(name: &str, capacity: usize) -> (BufferPool, PathBuf) {
         let path = tmp(name);
         rm(&path);
-        let hf = HeapFile::open(&path).unwrap();
+        let hf = RelationFile::open(&path).unwrap();
         let mut bp = BufferPool::new(capacity);
         bp.register_file(0, hf).unwrap();
         (bp, path)
@@ -208,7 +208,7 @@ mod tests {
         bp.flush_all(None).unwrap();
 
         // Reopen the heap file and verify the data is on disk.
-        let mut hf2 = HeapFile::open(&path).unwrap();
+        let mut hf2 = RelationFile::open(&path).unwrap();
         let page = hf2.read_page(page_id).unwrap();
         assert_eq!(page.get_tuple(slot), Some(&b"flush test"[..]));
 
@@ -591,7 +591,7 @@ mod tests {
         rm(&log_p);
 
         let log_manager = Arc::new(LogManager::new(&log_p).unwrap());
-        let hf = HeapFile::open(&p).unwrap();
+        let hf = RelationFile::open(&p).unwrap();
 
         let mut bp = BufferPool::new(4);
         bp.register_file(0, hf).unwrap();

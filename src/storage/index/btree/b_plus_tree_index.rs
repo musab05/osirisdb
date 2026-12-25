@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use crate::storage::{
-    BufferPool, HeapFile, StorageEngine, StorageError, page::IndexPage, tuple::record_id::RecordId,
+    BufferPool, RelationFile, StorageEngine, StorageError, page::IndexPage,
+    tuple::record_id::RecordId,
 };
 
 /// Page 0 of every index file — never used as a tree node.
@@ -79,7 +80,7 @@ impl BPlusTreeIndex {
             .join(format!("{}.idx", index_name));
 
         let file_id = storage.file_registry().register(&path)?;
-        let heap_file = HeapFile::open(path)?;
+        let heap_file = RelationFile::open(path)?;
         // let capacity = default_pool_memory_budget();
         let buffer_pool = storage.buffer_pool();
         buffer_pool

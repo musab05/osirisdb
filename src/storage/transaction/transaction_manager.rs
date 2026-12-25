@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::storage::{
-    BufferPool, FileRegistry, HeapFile, RecoveryEngine, StorageError,
+    BufferPool, FileRegistry, RecoveryEngine, RelationFile, StorageError,
     transaction::{
         lock::lock_manager::LockManager,
         snapshot::Snapshot,
@@ -159,7 +159,7 @@ impl TransactionManager {
                         Err(StorageError::UnknownFile(_)) => {
                             if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                                 if file_path.exists() {
-                                    let hf = HeapFile::open(&file_path)?;
+                                    let hf = RelationFile::open(&file_path)?;
                                     bp.register_file(record.file_id, hf)?;
                                     bp.pin_page(record.file_id, record.page_id)?
                                 } else {
@@ -201,7 +201,7 @@ impl TransactionManager {
                         Err(StorageError::UnknownFile(_)) => {
                             if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                                 if file_path.exists() {
-                                    let hf = HeapFile::open(&file_path)?;
+                                    let hf = RelationFile::open(&file_path)?;
                                     bp.register_file(record.file_id, hf)?;
                                     bp.pin_page(record.file_id, record.page_id)?
                                 } else {
@@ -243,7 +243,7 @@ impl TransactionManager {
                         Err(StorageError::UnknownFile(_)) => {
                             if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                                 if file_path.exists() {
-                                    let hf = HeapFile::open(&file_path)?;
+                                    let hf = RelationFile::open(&file_path)?;
                                     bp.register_file(record.file_id, hf)?;
                                     bp.pin_page(record.file_id, record.page_id)?
                                 } else {

@@ -41,7 +41,7 @@ pub mod wal;
 
 pub use buffer::BufferPool;
 pub use config::{AutoVacuumConfig, BgWriterConfig, CheckpointConfig, StorageConfig};
-pub use disk::{FileRegistry, HeapFile};
+pub use disk::{FileRegistry, RelationFile};
 pub use error::StorageError;
 pub use heap::TableHeap;
 pub use index::BPlusTreeIndex;

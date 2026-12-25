@@ -1,5 +1,5 @@
 use crate::storage::{
-    BufferPool, CheckpointManager, FileRegistry, HeapFile, LogManager, RecoveryEngine,
+    BufferPool, CheckpointManager, FileRegistry, LogManager, RecoveryEngine, RelationFile,
     StorageConfig, error::StorageError,
 };
 use std::{
@@ -315,8 +315,8 @@ impl StorageEngine {
         // Resolve or allocate the persistent file ID
         let file_id = self.file_registry.register(path)?;
 
-        // Open (or create) the HeapFile on disk
-        let heap_file = HeapFile::open(path)?;
+        // Open (or create) the RelationFile on disk
+        let heap_file = RelationFile::open(path)?;
 
         // Register in it the shared BufferPool
         let mut bp = self
