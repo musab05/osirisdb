@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed & Refactored
+
+- **Storage Engine Module Reorganization & Naming**:
+  - Renamed `Storage` to `StorageEngine` (`src/storage/file/storage.rs` → `src/storage/engine.rs`).
+  - Renamed `HeapFile` to `RelationFile` (`src/storage/file/heap_file.rs` → `src/storage/disk/relation_file.rs`) and moved `FileRegistry` to `src/storage/disk/`.
+  - Renamed `TablePage` to `HeapPage` (`src/storage/page/table_page.rs` → `src/storage/page/heap/heap_page.rs`) and `header.rs` to `page_header.rs`.
+  - Renamed `LogManager` / `LogManagerInner` to `WalManager` / `WalBuffer` and `log_record.rs` to `wal_record.rs` under `src/storage/wal/`.
+  - Renamed `RecoveryEngine` to `RecoveryManager` and moved `CheckpointData`, `CheckpointManager`, and `RecoveryManager` under `src/storage/recovery/`.
+  - Renamed `Clog` to `TransactionStatusStore` and reorganized transaction, lock, and MVCC modules under `src/storage/transaction/` (`visibility.rs` → `mvcc.rs`, `resource.rs` → `lock_resource.rs`).
+  - Reorganized supporting storage submodules: `pool/` → `buffer/` (`buffer_pool_capacity.rs` → `buffer_pool_config.rs`), `config.rs` → `config/storage_config.rs`, `error.rs` → `error/storage_error.rs`, `btree/` → `index/btree/`, `util/checksum.rs` → `integrity/checksum.rs`, `toast/` → `overflow/` (`overflow_manager.rs`, `overflow_pointer.rs`), and `tuple/tuple.rs` → `tuple/tuple_codec.rs`.
+- **File Registry & Error Handling**:
+  - Updated `FileRegistry::register` to return `Result<u32, StorageError>` and added `StorageError::FileIdExhausted`, `FileIdConflict`, and `FileStillPinned` variants.
+  - Updated `BufferPool::register_file` to validate physical file paths via canonicalization and reject conflicting file ID registrations.
+
+### Fixed
+
+- Fixed `TableHeap::open` to store the registered `file_id` instead of hard-coding `0`.
+- Fixed `RecoveryManager` undo for `Update` records to delete the `after_image` slot before restoring `before_image`.
+
 ## [0.8.1] - 2026-09-27
 
 ### Added
@@ -128,8 +147,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Documentation & Benchmarks**:
   - Added 1000-row INSERT execution performance test suite (`tests/executor/insert_test.rs`) and Criterion benchmarks (`benches/executor/insert_bench.rs`).
   - Moved architecture diagrams and execution lifecycle documentation from `README.md` to `ARCHITECTURE.md`.
-
-
 
 ### Added
 

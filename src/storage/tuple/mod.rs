@@ -1,5 +1,5 @@
 pub mod record_id;
-pub mod tuple;
+pub mod tuple_codec;
 pub mod tuple_header;
 
 pub use record_id::RecordId;

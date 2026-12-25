@@ -1,23 +1,23 @@
 use std::cmp::Ordering;
 
-use crate::storage::page::TablePage;
+use crate::storage::page::HeapPage;
 pub use crate::storage::page::raw_page::PAGE_SIZE;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // IndexPage layout
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// Every IndexPage is stored inside a TablePage frame managed by the BufferPool.
+// Every IndexPage is stored inside a HeapPage frame managed by the BufferPool.
 // The BufferPool writes shared header fields to the first 24 bytes on every
 // flush (page_id, page_lsn, checksum, slot_count, fsp, page_type, flags).
 //
 // To avoid corruption the IndexPage-specific header fields are placed entirely
 // AFTER byte 24, leaving bytes 0..24 exclusively owned by the BufferPool /
-// TablePage layer.
+// HeapPage layer.
 //
 // Byte map:
 //
-//   0.. 4  page_id           } TablePage / BufferPool — DO NOT TOUCH
+//   0.. 4  page_id           } HeapPage / BufferPool — DO NOT TOUCH
 //   4..12  page_lsn          }
 //  12..16  checksum          }
 //  16..18  slot_count        }
@@ -42,10 +42,10 @@ pub use crate::storage::page::raw_page::PAGE_SIZE;
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Byte offset where the IndexPage-specific header begins.
-/// Must be ≥ HEADER_SIZE (24) so the BufferPool's TablePage writes
+/// Must be ≥ HEADER_SIZE (24) so the BufferPool's HeapPage writes
 /// (page_id, page_lsn, checksum, slot_count, fsp, page_type, flags)
 /// never collide with IndexPage data.
-const INDEX_HEADER_SIZE: usize = 33; // 24 (TablePage header) + 1 + 2 + 4 + 2
+const INDEX_HEADER_SIZE: usize = 33; // 24 (HeapPage header) + 1 + 2 + 4 + 2
 const INDEX_SLOT_SIZE: usize = 6; // 2 (payload_offset) + 2 (key_len) + 2 (value_len)
 
 // Byte offsets for IndexPage-specific fields (all ≥ 24).
@@ -70,23 +70,21 @@ impl IndexPage<[u8; PAGE_SIZE]> {
         page
     }
 
-    /// Converts a reference to a TablePage to a reference to an IndexPage.
+    /// Converts a reference to a HeapPage to a reference to an IndexPage.
     ///
     /// This is a completely safe conversion that returns an IndexPage view
     /// borrowing from the underlying page's data.
-    pub fn from_page_ref<'a, U: AsRef<[u8]>>(page: &'a TablePage<U>) -> IndexPage<&'a [u8]> {
+    pub fn from_page_ref<'a, U: AsRef<[u8]>>(page: &'a HeapPage<U>) -> IndexPage<&'a [u8]> {
         IndexPage {
             data: page.data.as_ref(),
         }
     }
 
-    /// Converts a mutable reference to a TablePage to a mutable reference to an IndexPage.
+    /// Converts a mutable reference to a HeapPage to a mutable reference to an IndexPage.
     ///
     /// This is a completely safe conversion that returns an IndexPage view
     /// borrowing from the underlying page's data mutably.
-    pub fn from_page_mut<'a, U: AsMut<[u8]>>(
-        page: &'a mut TablePage<U>,
-    ) -> IndexPage<&'a mut [u8]> {
+    pub fn from_page_mut<'a, U: AsMut<[u8]>>(page: &'a mut HeapPage<U>) -> IndexPage<&'a mut [u8]> {
         IndexPage {
             data: page.data.as_mut(),
         }

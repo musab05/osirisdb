@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::ast::TableConstraint;
-use crate::storage::{BPlusTreeIndex, Storage, TableHeap};
+use crate::storage::{BPlusTreeIndex, StorageEngine, TableHeap};
 use crate::{
     catalog::{
         error::CatalogError,
@@ -22,7 +22,7 @@ impl CatalogManager {
     /// - Table already exists + not `if_not_exists` → `TableAlreadyExists`
     pub fn create_table(
         &mut self,
-        storage: &Storage,
+        storage: &StorageEngine,
         db: Symbol,
         schema: Symbol,
         name: Symbol,

@@ -9,46 +9,47 @@ use osirisdb::{
     catalog::objects::ColumnEntry,
     common::interner::Interner,
     storage::{
-        BufferPool, Clog, ClogStatus, FileRegistry, LogManager, RecordId, Snapshot, Storage,
-        TableHeap, TransactionManager, TupleHeader, TupleInfoMask, is_tuple_visible,
+        BufferPool, FileRegistry, RecordId, Snapshot, StorageEngine, TableHeap,
+        TransactionCommitStatus, TransactionManager, TransactionStatusStore, TupleHeader,
+        TupleInfoMask, WalManager, is_tuple_visible,
     },
 };
 
 #[test]
 fn test_clog_status_transitions_and_bit_packing() {
-    let clog = Clog::new();
+    let clog = TransactionStatusStore::new();
 
     // Bootstrap transaction 0 is always considered committed
-    assert_eq!(clog.get_status(0), ClogStatus::Committed);
+    assert_eq!(clog.get_status(0), TransactionCommitStatus::Committed);
 
     // Default status for unwritten transactions is InProgress
-    assert_eq!(clog.get_status(1), ClogStatus::InProgress);
-    assert_eq!(clog.get_status(2), ClogStatus::InProgress);
-    assert_eq!(clog.get_status(3), ClogStatus::InProgress);
-    assert_eq!(clog.get_status(4), ClogStatus::InProgress);
+    assert_eq!(clog.get_status(1), TransactionCommitStatus::InProgress);
+    assert_eq!(clog.get_status(2), TransactionCommitStatus::InProgress);
+    assert_eq!(clog.get_status(3), TransactionCommitStatus::InProgress);
+    assert_eq!(clog.get_status(4), TransactionCommitStatus::InProgress);
 
     // Set statuses for transactions sharing the same byte (1, 2, 3) and next byte (4)
-    clog.set_status(1, ClogStatus::Committed);
-    clog.set_status(2, ClogStatus::Aborted);
-    clog.set_status(3, ClogStatus::InProgress);
-    clog.set_status(4, ClogStatus::Committed);
+    clog.set_status(1, TransactionCommitStatus::Committed);
+    clog.set_status(2, TransactionCommitStatus::Aborted);
+    clog.set_status(3, TransactionCommitStatus::InProgress);
+    clog.set_status(4, TransactionCommitStatus::Committed);
 
     // Verify bit-packing didn't corrupt neighbor transactions
-    assert_eq!(clog.get_status(1), ClogStatus::Committed);
-    assert_eq!(clog.get_status(2), ClogStatus::Aborted);
-    assert_eq!(clog.get_status(3), ClogStatus::InProgress);
-    assert_eq!(clog.get_status(4), ClogStatus::Committed);
+    assert_eq!(clog.get_status(1), TransactionCommitStatus::Committed);
+    assert_eq!(clog.get_status(2), TransactionCommitStatus::Aborted);
+    assert_eq!(clog.get_status(3), TransactionCommitStatus::InProgress);
+    assert_eq!(clog.get_status(4), TransactionCommitStatus::Committed);
 
     // Test a high transaction ID (triggers buffer resizing)
-    clog.set_status(10_000, ClogStatus::Committed);
-    assert_eq!(clog.get_status(10_000), ClogStatus::Committed);
-    assert_eq!(clog.get_status(9_999), ClogStatus::InProgress);
+    clog.set_status(10_000, TransactionCommitStatus::Committed);
+    assert_eq!(clog.get_status(10_000), TransactionCommitStatus::Committed);
+    assert_eq!(clog.get_status(9_999), TransactionCommitStatus::InProgress);
 }
 
 #[test]
 fn test_transaction_manager_clog_integration() {
     let log_path = temp_dir().join("test_clog_tm.log");
-    let lm = Arc::new(LogManager::new(&log_path).unwrap());
+    let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&temp_dir()).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = TransactionManager::new(lm, file_registry, buffer_pool);
@@ -58,20 +59,38 @@ fn test_transaction_manager_clog_integration() {
     let txn3 = tm.begin().unwrap();
 
     // All active transactions must be marked InProgress in CLOG
-    assert_eq!(tm.clog().get_status(txn1.txn_id), ClogStatus::InProgress);
-    assert_eq!(tm.clog().get_status(txn2.txn_id), ClogStatus::InProgress);
-    assert_eq!(tm.clog().get_status(txn3.txn_id), ClogStatus::InProgress);
+    assert_eq!(
+        tm.clog().get_status(txn1.txn_id),
+        TransactionCommitStatus::InProgress
+    );
+    assert_eq!(
+        tm.clog().get_status(txn2.txn_id),
+        TransactionCommitStatus::InProgress
+    );
+    assert_eq!(
+        tm.clog().get_status(txn3.txn_id),
+        TransactionCommitStatus::InProgress
+    );
 
     // Commit txn1
     tm.commit(&mut txn1).unwrap();
-    assert_eq!(tm.clog().get_status(txn1.txn_id), ClogStatus::Committed);
+    assert_eq!(
+        tm.clog().get_status(txn1.txn_id),
+        TransactionCommitStatus::Committed
+    );
 
     // Abort txn2
     tm.abort(&mut txn2).unwrap();
-    assert_eq!(tm.clog().get_status(txn2.txn_id), ClogStatus::Aborted);
+    assert_eq!(
+        tm.clog().get_status(txn2.txn_id),
+        TransactionCommitStatus::Aborted
+    );
 
     // txn3 still in progress
-    assert_eq!(tm.clog().get_status(txn3.txn_id), ClogStatus::InProgress);
+    assert_eq!(
+        tm.clog().get_status(txn3.txn_id),
+        TransactionCommitStatus::InProgress
+    );
 
     let _ = fs::remove_file(log_path);
 }
@@ -79,7 +98,7 @@ fn test_transaction_manager_clog_integration() {
 #[test]
 fn test_snapshot_active_and_future_checks() {
     let log_path = temp_dir().join("test_snapshot.log");
-    let lm = Arc::new(LogManager::new(&log_path).unwrap());
+    let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&temp_dir()).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = TransactionManager::new(lm, file_registry, buffer_pool);
@@ -116,11 +135,11 @@ fn test_snapshot_active_and_future_checks() {
 
 #[test]
 fn test_visibility_rules_and_hint_bits() {
-    let clog = Clog::new();
-    clog.set_status(10, ClogStatus::Committed);
-    clog.set_status(20, ClogStatus::Aborted);
-    clog.set_status(30, ClogStatus::Committed);
-    clog.set_status(40, ClogStatus::Committed);
+    let clog = TransactionStatusStore::new();
+    clog.set_status(10, TransactionCommitStatus::Committed);
+    clog.set_status(20, TransactionCommitStatus::Aborted);
+    clog.set_status(30, TransactionCommitStatus::Committed);
+    clog.set_status(40, TransactionCommitStatus::Committed);
 
     let snapshot = Snapshot {
         xmin: 25,
@@ -241,7 +260,7 @@ fn test_table_heap_tuple_header_roundtrip() {
 
     let path = temp_dir().join("test_th_mvcc_db");
     let _ = fs::remove_dir_all(&path);
-    let storage = Storage::new_or_create(&path).unwrap();
+    let storage = StorageEngine::new_or_create(&path).unwrap();
     fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
     let mut th = TableHeap::open(&storage, "test_db", "test_schema", "mvcc_table").unwrap();
@@ -277,12 +296,12 @@ fn test_table_heap_tuple_header_roundtrip() {
 
 #[test]
 fn test_deletion_visibility_rules() {
-    let clog = Clog::new();
-    clog.set_status(10, ClogStatus::Committed); // Creator committed
-    clog.set_status(20, ClogStatus::Committed); // Deleter committed before snapshot
-    clog.set_status(30, ClogStatus::InProgress); // Deleter still in progress
-    clog.set_status(40, ClogStatus::Committed); // Deleter committed after snapshot
-    clog.set_status(50, ClogStatus::Aborted); // Deleter aborted
+    let clog = TransactionStatusStore::new();
+    clog.set_status(10, TransactionCommitStatus::Committed); // Creator committed
+    clog.set_status(20, TransactionCommitStatus::Committed); // Deleter committed before snapshot
+    clog.set_status(30, TransactionCommitStatus::InProgress); // Deleter still in progress
+    clog.set_status(40, TransactionCommitStatus::Committed); // Deleter committed after snapshot
+    clog.set_status(50, TransactionCommitStatus::Aborted); // Deleter aborted
 
     let snapshot = Snapshot {
         xmin: 25,
@@ -377,7 +396,7 @@ fn test_deletion_visibility_rules() {
 #[test]
 fn test_snapshot_boundaries_and_empty_active() {
     let log_path = temp_dir().join("test_snap_empty.log");
-    let lm = Arc::new(LogManager::new(&log_path).unwrap());
+    let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&temp_dir()).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = TransactionManager::new(lm, file_registry, buffer_pool);
@@ -421,11 +440,11 @@ fn test_mvcc_table_heap_end_to_end_visibility() {
 
     let dir = temp_dir().join("test_mvcc_e2e");
     let _ = fs::remove_dir_all(&dir);
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     fs::create_dir_all(storage.schema_path("mydb", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
-    let lm = Arc::new(LogManager::new(&log_path).unwrap());
+    let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = TransactionManager::new(Arc::clone(&lm), file_registry, Arc::clone(&buffer_pool));

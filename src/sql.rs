@@ -5,12 +5,12 @@ use crate::{
     common::Interner,
     executor::{ExecutionResult, Executor},
     parser::Parser,
-    storage::Storage,
+    storage::StorageEngine,
 };
 use std::io::{self, Write};
 
 pub fn sql() {
-    let storage = match Storage::new_or_create("./data") {
+    let storage = match StorageEngine::new_or_create("./data") {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Storage error: {}", e);

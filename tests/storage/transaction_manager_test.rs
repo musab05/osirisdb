@@ -11,9 +11,10 @@ use osirisdb::{
     catalog::objects::ColumnEntry,
     common::Interner,
     storage::{
-        BufferPool, FileRegistry, LogManager, RecordId, Storage, TableHeap, TransactionManager,
-        log::log_record::{LogRecord, RecordType},
-        txn::transaction::TxnStatus,
+        BufferPool, FileRegistry, RecordId, StorageEngine, TableHeap, TransactionManager,
+        WalManager,
+        transaction::transaction::TransactionState,
+        wal::wal_record::{WalRecord, WalRecordType},
     },
 };
 
@@ -29,8 +30,8 @@ fn col(interner: &mut Interner, name: &str, data_type: DataType, nullable: bool)
     }
 }
 
-/// Helper to parse all sequential [`LogRecord`]s from a raw WAL file.
-fn read_all_log_records(log_path: &std::path::Path) -> Vec<LogRecord> {
+/// Helper to parse all sequential [`WalRecord`]s from a raw WAL file.
+fn read_all_log_records(log_path: &std::path::Path) -> Vec<WalRecord> {
     let mut file = File::open(log_path).expect("Failed to open log file");
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
@@ -56,7 +57,7 @@ fn read_all_log_records(log_path: &std::path::Path) -> Vec<LogRecord> {
         }
 
         let rec_slice = &bytes[cursor..cursor + record_size];
-        let record = LogRecord::deserialize(rec_slice).expect("Failed to deserialize LogRecord");
+        let record = WalRecord::deserialize(rec_slice).expect("Failed to deserialize WalRecord");
         records.push(record);
         cursor += record_size;
     }
@@ -71,7 +72,7 @@ fn test_transaction_begin_assigns_lsn_and_registers_att() {
     std::fs::create_dir_all(&dir).unwrap();
 
     let log_path = dir.join("wal.log");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = TransactionManager::new(Arc::clone(&log_manager), file_registry, buffer_pool);
@@ -82,7 +83,7 @@ fn test_transaction_begin_assigns_lsn_and_registers_att() {
     // Begin transaction 1
     let txn1 = tm.begin().unwrap();
     assert_eq!(txn1.txn_id, 1);
-    assert_eq!(txn1.status, TxnStatus::Active);
+    assert_eq!(txn1.status, TransactionState::Active);
     assert_eq!(txn1.last_lsn, 1); // First allocated LSN in WAL is 1
     assert_eq!(tm.active_txn_count(), 1);
     assert_eq!(tm.get_active_txn(1), Some(txn1.clone()));
@@ -90,7 +91,7 @@ fn test_transaction_begin_assigns_lsn_and_registers_att() {
     // Begin transaction 2
     let txn2 = tm.begin().unwrap();
     assert_eq!(txn2.txn_id, 2);
-    assert_eq!(txn2.status, TxnStatus::Active);
+    assert_eq!(txn2.status, TransactionState::Active);
     assert_eq!(txn2.last_lsn, 2); // Second allocated LSN in WAL is 2
     assert_eq!(tm.active_txn_count(), 2);
     assert_eq!(tm.get_active_txn(2), Some(txn2.clone()));
@@ -106,11 +107,11 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -177,7 +178,7 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     tm.commit(&mut txn).unwrap();
     let commit_lsn = txn.last_lsn;
     assert_eq!(commit_lsn, 4);
-    assert_eq!(txn.status, TxnStatus::Committed);
+    assert_eq!(txn.status, TransactionState::Committed);
 
     // Active Transaction Table must now be empty
     assert_eq!(tm.active_txn_count(), 0);
@@ -197,13 +198,13 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     assert_eq!(records.len(), 4);
 
     // Record 0: BEGIN
-    assert_eq!(records[0].record_type, RecordType::Begin);
+    assert_eq!(records[0].record_type, WalRecordType::Begin);
     assert_eq!(records[0].lsn, begin_lsn);
     assert_eq!(records[0].prev_lsn, 0);
     assert_eq!(records[0].txt_id, txn_id);
 
     // Record 1: INSERT #1
-    assert_eq!(records[1].record_type, RecordType::Insert);
+    assert_eq!(records[1].record_type, WalRecordType::Insert);
     assert_eq!(records[1].lsn, insert1_lsn);
     assert_eq!(records[1].prev_lsn, begin_lsn);
     assert_eq!(records[1].txt_id, txn_id);
@@ -211,7 +212,7 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     assert_eq!(records[1].offset, s1);
 
     // Record 2: INSERT #2
-    assert_eq!(records[2].record_type, RecordType::Insert);
+    assert_eq!(records[2].record_type, WalRecordType::Insert);
     assert_eq!(records[2].lsn, insert2_lsn);
     assert_eq!(records[2].prev_lsn, insert1_lsn);
     assert_eq!(records[2].txt_id, txn_id);
@@ -219,7 +220,7 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     assert_eq!(records[2].offset, s2);
 
     // Record 3: COMMIT
-    assert_eq!(records[3].record_type, RecordType::Commit);
+    assert_eq!(records[3].record_type, WalRecordType::Commit);
     assert_eq!(records[3].lsn, commit_lsn);
     assert_eq!(records[3].prev_lsn, insert2_lsn);
     assert_eq!(records[3].txt_id, txn_id);
@@ -233,11 +234,11 @@ fn test_transaction_abort_records_abort_and_removes_from_att() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -268,7 +269,7 @@ fn test_transaction_abort_records_abort_and_removes_from_att() {
     tm.abort(&mut txn).unwrap();
     let abort_lsn = txn.last_lsn;
     assert!(abort_lsn > insert_lsn);
-    assert_eq!(txn.status, TxnStatus::Aborted);
+    assert_eq!(txn.status, TransactionState::Aborted);
 
     // Active Transaction Table must now be empty
     assert_eq!(tm.active_txn_count(), 0);
@@ -284,17 +285,17 @@ fn test_transaction_abort_records_abort_and_removes_from_att() {
     assert_eq!(records.len(), 3);
 
     // Record 0: BEGIN
-    assert_eq!(records[0].record_type, RecordType::Begin);
+    assert_eq!(records[0].record_type, WalRecordType::Begin);
     assert_eq!(records[0].lsn, begin_lsn);
     assert_eq!(records[0].prev_lsn, 0);
 
     // Record 1: INSERT
-    assert_eq!(records[1].record_type, RecordType::Insert);
+    assert_eq!(records[1].record_type, WalRecordType::Insert);
     assert_eq!(records[1].lsn, insert_lsn);
     assert_eq!(records[1].prev_lsn, begin_lsn);
 
     // Record 2: ABORT
-    assert_eq!(records[2].record_type, RecordType::Abort);
+    assert_eq!(records[2].record_type, WalRecordType::Abort);
     assert_eq!(records[2].lsn, abort_lsn);
     assert_eq!(records[2].prev_lsn, insert_lsn);
     assert_eq!(records[2].txt_id, txn_id);
@@ -309,7 +310,7 @@ fn test_transaction_concurrent_begin_commit() {
     std::fs::create_dir_all(&dir).unwrap();
 
     let log_path = dir.join("wal.log");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -327,12 +328,12 @@ fn test_transaction_concurrent_begin_commit() {
         handles.push(thread::spawn(move || {
             for _ in 0..txns_per_thread {
                 let mut txn = tm_clone.begin().unwrap();
-                assert_eq!(txn.status, TxnStatus::Active);
+                assert_eq!(txn.status, TransactionState::Active);
                 assert!(txn.last_lsn > 0);
 
                 // Commit transaction (participating in group commit)
                 tm_clone.commit(&mut txn).unwrap();
-                assert_eq!(txn.status, TxnStatus::Committed);
+                assert_eq!(txn.status, TransactionState::Committed);
             }
         }));
     }
@@ -358,11 +359,11 @@ fn test_table_heap_delete_tuple_wal_record_and_chaining() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -430,12 +431,12 @@ fn test_table_heap_delete_tuple_wal_record_and_chaining() {
     assert_eq!(records.len(), 4);
 
     // Record 0: BEGIN
-    assert_eq!(records[0].record_type, RecordType::Begin);
+    assert_eq!(records[0].record_type, WalRecordType::Begin);
     assert_eq!(records[0].lsn, begin_lsn);
     assert_eq!(records[0].prev_lsn, 0);
 
     // Record 1: INSERT
-    assert_eq!(records[1].record_type, RecordType::Insert);
+    assert_eq!(records[1].record_type, WalRecordType::Insert);
     assert_eq!(records[1].lsn, insert_lsn);
     assert_eq!(records[1].prev_lsn, begin_lsn);
     assert_eq!(records[1].txt_id, txn_id);
@@ -443,7 +444,7 @@ fn test_table_heap_delete_tuple_wal_record_and_chaining() {
     assert_eq!(records[1].offset, slot_id);
 
     // Record 2: DELETE (with before_image containing original tuple bytes, after_image empty)
-    assert_eq!(records[2].record_type, RecordType::Delete);
+    assert_eq!(records[2].record_type, WalRecordType::Delete);
     assert_eq!(records[2].lsn, delete_lsn);
     assert_eq!(records[2].prev_lsn, insert_lsn);
     assert_eq!(records[2].txt_id, txn_id);
@@ -453,7 +454,7 @@ fn test_table_heap_delete_tuple_wal_record_and_chaining() {
     assert!(records[2].after_image.is_empty());
 
     // Record 3: COMMIT
-    assert_eq!(records[3].record_type, RecordType::Commit);
+    assert_eq!(records[3].record_type, WalRecordType::Commit);
     assert_eq!(records[3].lsn, commit_lsn);
     assert_eq!(records[3].prev_lsn, delete_lsn);
     assert_eq!(records[3].txt_id, txn_id);
@@ -467,11 +468,11 @@ fn test_table_heap_update_tuple_wal_record_and_chaining() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -546,16 +547,16 @@ fn test_table_heap_update_tuple_wal_record_and_chaining() {
     assert_eq!(records.len(), 4);
 
     // Record 0: BEGIN
-    assert_eq!(records[0].record_type, RecordType::Begin);
+    assert_eq!(records[0].record_type, WalRecordType::Begin);
     assert_eq!(records[0].lsn, begin_lsn);
 
     // Record 1: INSERT
-    assert_eq!(records[1].record_type, RecordType::Insert);
+    assert_eq!(records[1].record_type, WalRecordType::Insert);
     assert_eq!(records[1].lsn, insert_lsn);
     assert_eq!(records[1].prev_lsn, begin_lsn);
 
     // Record 2: UPDATE (with both before_image and after_image present)
-    assert_eq!(records[2].record_type, RecordType::Update);
+    assert_eq!(records[2].record_type, WalRecordType::Update);
     assert_eq!(records[2].lsn, update_lsn);
     assert_eq!(records[2].prev_lsn, insert_lsn);
     assert_eq!(records[2].txt_id, txn_id);
@@ -574,7 +575,7 @@ fn test_file_registry_mapping_and_table_heap_integration() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let users_path = storage.table_path("shop_db", "public", "users").unwrap();
     let orders_path = storage.table_path("shop_db", "public", "orders").unwrap();
@@ -592,9 +593,9 @@ fn test_file_registry_mapping_and_table_heap_integration() {
     assert_eq!(registry.get_id(&users_path), Some(users_id));
     assert_eq!(registry.get_path(users_id), Some(users_path.clone()));
 
-    // 2. Open TableHeap with LogManager and set its file_id
+    // 2. Open TableHeap with WalManager and set its file_id
     let log_path = dir.join("wal.log");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -624,13 +625,13 @@ fn test_file_registry_mapping_and_table_heap_integration() {
     let records = read_all_log_records(&log_path);
     assert_eq!(records.len(), 3); // BEGIN, INSERT, COMMIT
 
-    assert_eq!(records[0].record_type, RecordType::Begin);
+    assert_eq!(records[0].record_type, WalRecordType::Begin);
     assert_eq!(records[0].file_id, 0); // Lifecycle record
 
-    assert_eq!(records[1].record_type, RecordType::Insert);
+    assert_eq!(records[1].record_type, WalRecordType::Insert);
     assert_eq!(records[1].file_id, users_id); // Data record stamped with registered file_id!
 
-    assert_eq!(records[2].record_type, RecordType::Commit);
+    assert_eq!(records[2].record_type, WalRecordType::Commit);
     assert_eq!(records[2].file_id, 0); // Lifecycle record
 
     let _ = std::fs::remove_dir_all(&dir);

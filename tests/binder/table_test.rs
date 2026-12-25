@@ -6,13 +6,13 @@ use osirisdb::binder::{BindError, Binder};
 use osirisdb::catalog::CatalogManager;
 use osirisdb::common::interner::Interner;
 use osirisdb::common::symbol::Symbol;
-use osirisdb::storage::Storage;
+use osirisdb::storage::StorageEngine;
 use std::env;
 use std::path::PathBuf;
 
 struct TestStorage {
     path: PathBuf,
-    storage: Storage,
+    storage: StorageEngine,
 }
 
 impl TestStorage {
@@ -21,7 +21,7 @@ impl TestStorage {
         let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = env::temp_dir().join(format!("osirisdb_binder_table_test_{}_{}", name, count));
         let _ = std::fs::remove_dir_all(&path);
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         Self { path, storage }
     }
 }
@@ -33,7 +33,7 @@ impl Drop for TestStorage {
 }
 
 fn setup(names: &[&str]) -> (CatalogManager, Vec<Symbol>) {
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let symbols = names.iter().map(|n| interner.intern(n)).collect();
     (CatalogManager::new(interner), symbols)
 }

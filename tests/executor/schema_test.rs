@@ -6,7 +6,7 @@ use osirisdb::common::symbol::Symbol;
 use osirisdb::executor::{ExecutionResult, Executor};
 
 fn setup(names: &[&str]) -> (Executor, Vec<Symbol>) {
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let symbols: Vec<Symbol> = names.iter().map(|n| interner.intern(n)).collect();
     let catalog = CatalogManager::new(interner);
     let session = symbols[symbols.len() - 1];
@@ -95,18 +95,18 @@ fn test_execute_schema_if_not_exists() {
 
 #[test]
 fn test_execute_schema_creates_directory() {
-    use osirisdb::storage::Storage;
+    use osirisdb::storage::StorageEngine;
 
     let tmp = std::env::temp_dir().join("osirisdb_test_create_schema");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
 
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let db = interner.intern("mydb");
     let schema = interner.intern("myschema");
     let session = interner.intern("postgres");
     let catalog = CatalogManager::new(interner);
-    let storage = Storage::new(&tmp).unwrap();
+    let storage = StorageEngine::new(&tmp).unwrap();
     let mut executor = Executor::new(catalog, session, storage);
 
     // Create database first

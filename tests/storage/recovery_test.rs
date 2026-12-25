@@ -10,10 +10,10 @@ use osirisdb::{
     catalog::objects::ColumnEntry,
     common::Interner,
     storage::{
-        BufferPool, CheckpointData, CheckpointManager, FileRegistry, LogManager, RecordId,
-        RecoveryEngine, Storage, TableHeap, TransactionManager,
-        log::log_record::{LogRecord, RecordType},
-        txn::lock::lock_manager::LockManager,
+        BufferPool, CheckpointData, CheckpointManager, FileRegistry, RecordId, RecoveryManager,
+        StorageEngine, TableHeap, TransactionManager, WalManager,
+        transaction::lock::lock_manager::LockManager,
+        wal::wal_record::{WalRecord, WalRecordType},
     },
 };
 
@@ -29,8 +29,8 @@ fn col(interner: &mut Interner, name: &str, data_type: DataType, nullable: bool)
     }
 }
 
-/// Helper to read all [`LogRecord`]s from a physical WAL file.
-fn read_all_log_records(log_path: &std::path::Path) -> Vec<LogRecord> {
+/// Helper to read all [`WalRecord`]s from a physical WAL file.
+fn read_all_log_records(log_path: &std::path::Path) -> Vec<WalRecord> {
     let mut file = File::open(log_path).expect("Failed to open log file");
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
@@ -56,7 +56,7 @@ fn read_all_log_records(log_path: &std::path::Path) -> Vec<LogRecord> {
         }
 
         let rec_slice = &bytes[cursor..cursor + record_size];
-        let record = LogRecord::deserialize(rec_slice).expect("Failed to deserialize LogRecord");
+        let record = WalRecord::deserialize(rec_slice).expect("Failed to deserialize WalRecord");
         records.push(record);
         cursor += record_size;
     }
@@ -86,7 +86,7 @@ fn test_checkpoint_manager_writes_begin_end_and_meta() {
 
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
         Arc::clone(&log_manager),
@@ -125,11 +125,11 @@ fn test_checkpoint_manager_writes_begin_end_and_meta() {
     let records = read_all_log_records(&log_path);
     let ckpt_begin_rec = records
         .iter()
-        .find(|r| r.record_type == RecordType::CheckpointBegin)
+        .find(|r| r.record_type == WalRecordType::CheckpointBegin)
         .unwrap();
     let ckpt_end_rec = records
         .iter()
-        .find(|r| r.record_type == RecordType::CheckpointEnd)
+        .find(|r| r.record_type == WalRecordType::CheckpointEnd)
         .unwrap();
 
     assert_eq!(ckpt_begin_rec.lsn, ckpt_begin_lsn);
@@ -149,7 +149,7 @@ fn test_recovery_redo_committed_transaction_when_disk_is_blank() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage.table_path("shop_db", "public", "users").unwrap();
 
@@ -158,7 +158,7 @@ fn test_recovery_redo_committed_transaction_when_disk_is_blank() {
 
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::clone(&registry);
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -210,8 +210,8 @@ fn test_recovery_redo_committed_transaction_when_disk_is_blank() {
     std::fs::write(&table_path, b"").unwrap();
 
     // 3. Restart & Run ARIES Recovery
-    let log_manager_restart = Arc::new(LogManager::new(&log_path).unwrap());
-    let engine = RecoveryEngine::new(
+    let log_manager_restart = Arc::new(WalManager::new(&log_path).unwrap());
+    let engine = RecoveryManager::new(
         &log_path,
         &meta_path,
         Arc::clone(&registry),
@@ -236,7 +236,7 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage.table_path("shop_db", "public", "products").unwrap();
 
@@ -245,7 +245,7 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
 
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let lock_manager = Arc::new(LockManager::new());
     let file_registry = Arc::clone(&registry);
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
@@ -317,8 +317,8 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     drop(log_manager);
 
     // 3. Restart & Run ARIES Recovery
-    let log_manager_restart = Arc::new(LogManager::new(&log_path).unwrap());
-    let engine = RecoveryEngine::new(
+    let log_manager_restart = Arc::new(WalManager::new(&log_path).unwrap());
+    let engine = RecoveryManager::new(
         &log_path,
         &meta_path,
         Arc::clone(&registry),
@@ -329,7 +329,7 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     // 4. Verify on-disk rows:
     // - Item 1 must be restored to "Phone" (update undone!)
     // - Item 2 must be deleted (insert undone!)
-    let storage_restart = Storage::new(&dir).unwrap();
+    let storage_restart = StorageEngine::new(&dir).unwrap();
     let mut th_recovered =
         TableHeap::open(&storage_restart, "shop_db", "public", "products").unwrap();
     let rows = th_recovered.scan(&schema, &interner).unwrap();
@@ -342,12 +342,12 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     assert!(
         records
             .iter()
-            .any(|r| r.record_type == RecordType::Compensation && r.txt_id == txn2.txn_id)
+            .any(|r| r.record_type == WalRecordType::Compensation && r.txt_id == txn2.txn_id)
     );
     assert!(
         records
             .iter()
-            .any(|r| r.record_type == RecordType::Abort && r.txt_id == txn2.txn_id)
+            .any(|r| r.record_type == WalRecordType::Abort && r.txt_id == txn2.txn_id)
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -359,7 +359,7 @@ fn test_recovery_with_checkpoint_redo_and_undo() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let storage = Storage::new_or_create(&dir).unwrap();
+    let storage = StorageEngine::new_or_create(&dir).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage
         .table_path("shop_db", "public", "inventory")
@@ -370,7 +370,7 @@ fn test_recovery_with_checkpoint_redo_and_undo() {
 
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::clone(&registry);
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -445,8 +445,8 @@ fn test_recovery_with_checkpoint_redo_and_undo() {
     drop(log_manager);
 
     // 5. Restart & Run ARIES Recovery
-    let log_manager_restart = Arc::new(LogManager::new(&log_path).unwrap());
-    let engine = RecoveryEngine::new(
+    let log_manager_restart = Arc::new(WalManager::new(&log_path).unwrap());
+    let engine = RecoveryManager::new(
         &log_path,
         &meta_path,
         Arc::clone(&registry),
@@ -477,7 +477,7 @@ fn test_storage_clean_shutdown_and_restart_skips_recovery() {
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
 
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -486,7 +486,7 @@ fn test_storage_clean_shutdown_and_restart_skips_recovery() {
         Arc::clone(&buffer_pool),
     ));
 
-    let mut storage = Storage::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
+    let mut storage = StorageEngine::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
     let ckpt_mgr = Arc::new(CheckpointManager::new(
         Arc::clone(&log_manager),
         Arc::clone(&tm),
@@ -531,9 +531,9 @@ fn test_storage_clean_shutdown_and_restart_skips_recovery() {
     drop(log_manager);
 
     // On restart: initialize new Storage and run recover_if_needed
-    let log_manager_restart = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager_restart = Arc::new(WalManager::new(&log_path).unwrap());
     let storage_restart =
-        Storage::with_log_manager(&dir, Arc::clone(&log_manager_restart)).unwrap();
+        StorageEngine::with_log_manager(&dir, Arc::clone(&log_manager_restart)).unwrap();
 
     // recover_if_needed should return Ok(false) (recovery skipped because of clean shutdown marker)
     let recovered = storage_restart
@@ -562,7 +562,7 @@ fn test_storage_crash_triggers_recovery_on_startup() {
     let log_path = dir.join("wal.log");
     let meta_path = dir.join("checkpoint.meta");
 
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -571,7 +571,7 @@ fn test_storage_crash_triggers_recovery_on_startup() {
         Arc::clone(&buffer_pool),
     ));
 
-    let storage = Storage::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
+    let storage = StorageEngine::with_log_manager(&dir, Arc::clone(&log_manager)).unwrap();
     std::fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
     let table_path = storage.table_path("shop_db", "public", "orders").unwrap();
     let file_id = storage.file_registry().register(&table_path).unwrap();
@@ -610,9 +610,9 @@ fn test_storage_crash_triggers_recovery_on_startup() {
     std::fs::write(&table_path, b"").unwrap();
 
     // Restart: No clean shutdown marker exists!
-    let log_manager_restart = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager_restart = Arc::new(WalManager::new(&log_path).unwrap());
     let storage_restart =
-        Storage::with_log_manager(&dir, Arc::clone(&log_manager_restart)).unwrap();
+        StorageEngine::with_log_manager(&dir, Arc::clone(&log_manager_restart)).unwrap();
 
     assert!(!storage_restart.has_clean_shutdown_marker());
 

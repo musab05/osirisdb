@@ -1,17 +1,17 @@
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use osirisdb::storage::log::log_manager::LogManager;
-use osirisdb::storage::log::log_record::{LogRecord, RecordType};
+use osirisdb::storage::log::log_manager::WalManager;
+use osirisdb::storage::log::log_record::{WalRecord, WalRecordType};
 use std::env::temp_dir;
 use std::fs;
 use std::sync::Arc;
 use std::thread;
 
-fn create_dummy_record() -> LogRecord {
-    LogRecord {
+fn create_dummy_record() -> WalRecord {
+    WalRecord {
         lsn: 0,
         prev_lsn: 0,
         txt_id: 1,
-        record_type: RecordType::Insert,
+        record_type: WalRecordType::Insert,
         file_id: 1,
         page_id: 1,
         offset: 0,
@@ -25,7 +25,7 @@ fn bench_append_record(c: &mut Criterion) {
     let log_path = temp_dir().join("bench_append.log");
     let _ = fs::remove_file(&log_path);
 
-    let manager = LogManager::new(&log_path).unwrap();
+    let manager = WalManager::new(&log_path).unwrap();
 
     c.bench_function("log_manager_append_record", |b| {
         b.iter(|| {
@@ -41,7 +41,7 @@ fn bench_concurrent_append(c: &mut Criterion) {
     let log_path = temp_dir().join("bench_concurrent_append.log");
     let _ = fs::remove_file(&log_path);
 
-    let manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let manager = Arc::new(WalManager::new(&log_path).unwrap());
 
     c.bench_function("log_manager_concurrent_append_4_threads", |b| {
         b.iter(|| {
@@ -68,7 +68,7 @@ fn bench_group_commit(c: &mut Criterion) {
     let log_path = temp_dir().join("bench_group_commit.log");
     let _ = fs::remove_file(&log_path);
 
-    let manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let manager = Arc::new(WalManager::new(&log_path).unwrap());
 
     c.bench_function("log_manager_group_commit_wait", |b| {
         b.iter(|| {
@@ -85,7 +85,7 @@ fn bench_flush_record(c: &mut Criterion) {
     let log_path = temp_dir().join("bench_flush.log");
     let _ = fs::remove_file(&log_path);
 
-    let manager = LogManager::new(&log_path).unwrap();
+    let manager = WalManager::new(&log_path).unwrap();
 
     c.bench_function("log_manager_flush", |b| {
         b.iter(|| {

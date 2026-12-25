@@ -1,13 +1,9 @@
-use osirisdb::ast::{
-    ColumnConstraint, ColumnDef, CreateDatabaseStmt, CreateSchemaStmt, CreateTableStmt, DataType,
-    ObjectName, Value,
-};
+use osirisdb::ast::{ColumnConstraint, ColumnDef, CreateTableStmt, DataType, ObjectName, Value};
 use osirisdb::binder::Binder;
 use osirisdb::catalog::CatalogManager;
 use osirisdb::common::interner::Interner;
-use osirisdb::common::symbol::Symbol;
-use osirisdb::executor::{ExecutionResult, Executor};
-use osirisdb::storage::Storage;
+use osirisdb::executor::Executor;
+use osirisdb::storage::StorageEngine;
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +20,7 @@ fn test_primary_key_uniqueness() {
     let path = tmp("pk_uniq");
     rm(&path);
 
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let db_sym = interner.intern("mydb");
     let schema_sym = interner.intern("myschema");
     let table_sym = interner.intern("users");
@@ -33,7 +29,7 @@ fn test_primary_key_uniqueness() {
     let user_sym = interner.intern("postgres");
 
     let catalog = CatalogManager::new(interner);
-    let storage = Storage::new_or_create(&path).unwrap();
+    let storage = StorageEngine::new_or_create(&path).unwrap();
     let mut executor = Executor::new(catalog, user_sym, storage);
 
     // 1. Create DB, Schema, and Table with PRIMARY KEY

@@ -1,8 +1,8 @@
 use std::fs::File;
 
-use crate::storage::{Storage, StorageError};
+use crate::storage::{StorageEngine, StorageError};
 
-impl Storage {
+impl StorageEngine {
     /// Creates the on-disk file for a new table.
     ///
     /// # Directory layout created

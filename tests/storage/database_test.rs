@@ -3,8 +3,8 @@ mod tests {
     use osirisdb::ast::{DataType, Value};
     use osirisdb::catalog::objects::ColumnEntry;
     use osirisdb::common::Interner;
-    use osirisdb::storage::tuple::tuple::{deserialize_tuple, serialize_tuple};
-    use osirisdb::storage::{BufferPool, Storage, StorageError, TableHeap, file::HeapFile};
+    use osirisdb::storage::tuple::tuple_codec::{deserialize_tuple, serialize_tuple};
+    use osirisdb::storage::{BufferPool, RelationFile, StorageEngine, StorageError, TableHeap};
     use std::env;
     use std::path::{Path, PathBuf};
 
@@ -28,7 +28,7 @@ mod tests {
     fn fresh_file_has_zero_pages() {
         let p = tmp("fresh");
         rm(&p);
-        let hf = HeapFile::open(&p).unwrap();
+        let hf = RelationFile::open(&p).unwrap();
         assert_eq!(hf.num_pages, 0);
         rm(&p);
     }
@@ -37,7 +37,7 @@ mod tests {
     fn allocate_increments_num_pages() {
         let p = tmp("alloc");
         rm(&p);
-        let mut hf = HeapFile::open(&p).unwrap();
+        let mut hf = RelationFile::open(&p).unwrap();
         assert_eq!(hf.allocate_page().unwrap(), 0);
         assert_eq!(hf.allocate_page().unwrap(), 1);
         assert_eq!(hf.allocate_page().unwrap(), 2);
@@ -49,7 +49,7 @@ mod tests {
     fn write_and_read_round_trip() {
         let p = tmp("roundtrip");
         rm(&p);
-        let mut hf = HeapFile::open(&p).unwrap();
+        let mut hf = RelationFile::open(&p).unwrap();
         let page_id = hf.allocate_page().unwrap();
 
         let mut page = hf.read_page(page_id).unwrap();
@@ -68,7 +68,7 @@ mod tests {
 
         let slot;
         {
-            let mut hf = HeapFile::open(&p).unwrap();
+            let mut hf = RelationFile::open(&p).unwrap();
             let page_id = hf.allocate_page().unwrap();
             let mut page = hf.read_page(page_id).unwrap();
             slot = page.insert_tuple(b"persisted tuple").unwrap();
@@ -76,7 +76,7 @@ mod tests {
         } // file handle dropped / closed here
 
         {
-            let mut hf = HeapFile::open(&p).unwrap();
+            let mut hf = RelationFile::open(&p).unwrap();
             assert_eq!(hf.num_pages, 1); // recomputed from file length on reopen
             let page = hf.read_page(0).unwrap();
             assert_eq!(page.get_tuple(slot), Some(&b"persisted tuple"[..]));
@@ -89,7 +89,7 @@ mod tests {
     fn read_out_of_bounds_errors() {
         let p = tmp("oob");
         rm(&p);
-        let mut hf = HeapFile::open(&p).unwrap();
+        let mut hf = RelationFile::open(&p).unwrap();
         assert!(matches!(
             hf.read_page(0),
             Err(StorageError::PageOutOfBounds { .. })
@@ -101,7 +101,7 @@ mod tests {
     fn multiple_pages_are_independent() {
         let p = tmp("multi");
         rm(&p);
-        let mut hf = HeapFile::open(&p).unwrap();
+        let mut hf = RelationFile::open(&p).unwrap();
         let p0 = hf.allocate_page().unwrap();
         let p1 = hf.allocate_page().unwrap();
 
@@ -126,9 +126,9 @@ mod tests {
     fn make_pool(name: &str, capacity: usize) -> (BufferPool, PathBuf) {
         let path = tmp(name);
         rm(&path);
-        let hf = HeapFile::open(&path).unwrap();
+        let hf = RelationFile::open(&path).unwrap();
         let mut bp = BufferPool::new(capacity);
-        bp.register_file(0, hf);
+        bp.register_file(0, hf).unwrap();
         (bp, path)
     }
 
@@ -208,7 +208,7 @@ mod tests {
         bp.flush_all(None).unwrap();
 
         // Reopen the heap file and verify the data is on disk.
-        let mut hf2 = HeapFile::open(&path).unwrap();
+        let mut hf2 = RelationFile::open(&path).unwrap();
         let page = hf2.read_page(page_id).unwrap();
         assert_eq!(page.get_tuple(slot), Some(&b"flush test"[..]));
 
@@ -361,7 +361,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
         }
 
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let mut th = TableHeap::open(&storage, "test_db", "test_schema", "test_table").unwrap();
@@ -400,9 +400,9 @@ mod tests {
 
     #[test]
     fn crc32c_checksum_verification_and_corruption_detection() {
-        use osirisdb::storage::page::TablePage;
+        use osirisdb::storage::page::HeapPage;
 
-        let mut page = TablePage::new(1);
+        let mut page = HeapPage::new(1);
         page.insert_tuple(b"checksum payload test").unwrap();
         page.compute_checksum();
 
@@ -419,9 +419,9 @@ mod tests {
 
     #[test]
     fn table_page_fragmentation_and_compaction() {
-        use osirisdb::storage::page::{PageFlags, TablePage};
+        use osirisdb::storage::page::{HeapPage, PageFlags};
 
-        let mut page = TablePage::new(0);
+        let mut page = HeapPage::new(0);
         let s0 = page.insert_tuple(b"row zero").unwrap();
         let s1 = page.insert_tuple(b"row one to be deleted").unwrap();
         let s2 = page.insert_tuple(b"row two").unwrap();
@@ -450,7 +450,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
         }
 
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let mut th = TableHeap::open(&storage, "test_db", "test_schema", "test_table").unwrap();
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn toast_large_string_round_trip() {
-        use osirisdb::storage::tuple::tuple::{
+        use osirisdb::storage::tuple::tuple_codec::{
             deserialize_tuple_with_toast, serialize_tuple_with_toast,
         };
 
@@ -488,7 +488,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
         }
 
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let mut th = TableHeap::open(&storage, "test_db", "test_schema", "toast_table").unwrap();
@@ -511,7 +511,7 @@ mod tests {
         let (bytes, has_toast) =
             serialize_tuple_with_toast(&schema, &row, &interner, Some(toast_file)).unwrap();
         assert!(has_toast);
-        // The inline tuple size should now be very small (NULL bitmap + 8B int + 10B ToastPointer)
+        // The inline tuple size should now be very small (NULL bitmap + 8B int + 10B OverflowPointer)
         assert!(bytes.len() < 100);
 
         // Deserializing with the toast file should reassemble the full 3000-byte string
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn table_heap_with_log_manager_assigns_page_lsn() {
-        use osirisdb::storage::log::log_manager::LogManager;
+        use osirisdb::storage::wal::wal_manager::WalManager;
         use std::sync::Arc;
 
         let path = env::temp_dir().join("osirisdb_th_wal_test");
@@ -542,11 +542,11 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
         }
 
-        let storage = Storage::new_or_create(&path).unwrap();
+        let storage = StorageEngine::new_or_create(&path).unwrap();
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let log_path = path.join("test_wal.log");
-        let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+        let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
 
         let mut th = TableHeap::open(&storage, "test_db", "test_schema", "users").unwrap();
 
@@ -581,8 +581,8 @@ mod tests {
 
     #[test]
     fn buffer_pool_flush_all_enforces_wal_flush_rule() {
-        use osirisdb::storage::log::log_manager::LogManager;
-        use osirisdb::storage::log::log_record::{LogRecord, RecordType};
+        use osirisdb::storage::wal::wal_manager::WalManager;
+        use osirisdb::storage::wal::wal_record::{WalRecord, WalRecordType};
         use std::sync::Arc;
 
         let p = tmp("bp_wal_flush_all");
@@ -590,19 +590,19 @@ mod tests {
         rm(&p);
         rm(&log_p);
 
-        let log_manager = Arc::new(LogManager::new(&log_p).unwrap());
-        let hf = HeapFile::open(&p).unwrap();
+        let log_manager = Arc::new(WalManager::new(&log_p).unwrap());
+        let hf = RelationFile::open(&p).unwrap();
 
         let mut bp = BufferPool::new(4);
-        bp.register_file(0, hf);
+        bp.register_file(0, hf).unwrap();
 
         let (page_id, frame_id) = bp.new_page(0).unwrap();
 
-        let mut dummy = LogRecord {
+        let mut dummy = WalRecord {
             lsn: 0,
             prev_lsn: 0,
             txt_id: 1,
-            record_type: RecordType::Insert,
+            record_type: WalRecordType::Insert,
             file_id: 1,
             page_id,
             offset: 0,
@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn storage_loads_config_from_osirisdb_conf() {
-        use osirisdb::storage::Storage;
+        use osirisdb::storage::StorageEngine;
         use std::fs;
 
         let dir = tmp("storage_conf_test");
@@ -644,7 +644,7 @@ mod tests {
         "#;
         fs::write(dir.join("osirisdb.conf"), conf_content).unwrap();
 
-        let storage = Storage::new(&dir).unwrap();
+        let storage = StorageEngine::new(&dir).unwrap();
         assert_eq!(storage.config().shared_buffers, 16 * 1024 * 1024);
         assert_eq!(storage.config().wal_buffers, 8 * 1024 * 1024);
         assert_eq!(storage.config().checkpoint.timeout.as_secs(), 900);
@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn storage_with_explicit_config() {
-        use osirisdb::storage::{Storage, StorageConfig};
+        use osirisdb::storage::{StorageConfig, StorageEngine};
         use std::fs;
 
         let dir = tmp("storage_explicit_conf");
@@ -667,7 +667,7 @@ mod tests {
         config.shared_buffers = 64 * 1024 * 1024;
         config.bgwriter.lru_maxpages = 500;
 
-        let storage = Storage::with_config(&dir, config).unwrap();
+        let storage = StorageEngine::with_config(&dir, config).unwrap();
         assert_eq!(storage.config().shared_buffers, 64 * 1024 * 1024);
         assert_eq!(storage.config().bgwriter.lru_maxpages, 500);
 

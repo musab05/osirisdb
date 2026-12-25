@@ -7,7 +7,7 @@ use crate::{
     catalog::{CatalogManager, system::catalog::SystemCatalog},
     common::symbol::Symbol,
     executor::ExecutionError,
-    storage::{Storage, TableHeap, btree::BPlusTreeIndex},
+    storage::{StorageEngine, TableHeap, index::BPlusTreeIndex},
 };
 
 /// The execution engine — receives bound statements and applies them
@@ -50,7 +50,7 @@ pub struct Executor {
     ///
     /// `None` when running in memory-only mode (e.g. tests that
     /// don't need disk I/O). `Some` in production.
-    pub storage: Option<Storage>,
+    pub storage: Option<StorageEngine>,
 
     /// System catalog
     pub system_catalog: Option<SystemCatalog>,
@@ -62,7 +62,7 @@ impl Executor {
     /// `catalog` is moved into the executor — the executor takes full
     /// ownership and is the only component that may write to it.
     /// `session_user` is the symbol of the currently connected role.
-    pub fn new(catalog: CatalogManager, session_user: Symbol, storage: Storage) -> Self {
+    pub fn new(catalog: CatalogManager, session_user: Symbol, storage: StorageEngine) -> Self {
         let data_dir = storage.data_dir().to_path_buf();
         let system_catalog = SystemCatalog::new(data_dir);
         system_catalog.init().ok(); // create _system/ if missing

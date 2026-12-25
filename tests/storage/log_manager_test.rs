@@ -1,17 +1,17 @@
-use osirisdb::storage::log::log_manager::{LogManager, Lsn};
-use osirisdb::storage::log::log_record::{LogRecord, RecordType};
+use osirisdb::storage::wal::wal_manager::{Lsn, WalManager};
+use osirisdb::storage::wal::wal_record::{WalRecord, WalRecordType};
 use std::collections::HashSet;
 use std::env::temp_dir;
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-fn create_dummy_record() -> LogRecord {
-    LogRecord {
+fn create_dummy_record() -> WalRecord {
+    WalRecord {
         lsn: 0,
         prev_lsn: 0,
         txt_id: 1,
-        record_type: RecordType::Insert,
+        record_type: WalRecordType::Insert,
         file_id: 1,
         page_id: 1,
         offset: 0,
@@ -24,7 +24,7 @@ fn create_dummy_record() -> LogRecord {
 #[test]
 fn test_log_manager_initialization() {
     let log_path = temp_dir().join("test_init.log");
-    let manager = LogManager::new(&log_path).unwrap();
+    let manager = WalManager::new(&log_path).unwrap();
 
     assert_eq!(manager.get_flushed_lsn(), 0);
 
@@ -35,7 +35,7 @@ fn test_log_manager_initialization() {
 #[test]
 fn test_log_manager_append_and_flush() {
     let log_path = temp_dir().join("test_append_flush.log");
-    let manager = LogManager::new(&log_path).unwrap();
+    let manager = WalManager::new(&log_path).unwrap();
 
     assert_eq!(manager.get_flushed_lsn(), 0);
 
@@ -60,7 +60,7 @@ fn test_log_manager_append_and_flush() {
 #[test]
 fn test_log_manager_group_commit_wait_for_flush() {
     let log_path = temp_dir().join("test_group_commit.log");
-    let manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let manager = Arc::new(WalManager::new(&log_path).unwrap());
 
     let mut record = create_dummy_record();
     let lsn = manager.append_record(&mut record).unwrap();
@@ -81,7 +81,7 @@ fn test_log_manager_group_commit_wait_for_flush() {
 #[test]
 fn test_log_manager_concurrent_appenders() {
     let log_path = temp_dir().join("test_concurrent_append.log");
-    let manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let manager = Arc::new(WalManager::new(&log_path).unwrap());
     let collected_lsns = Arc::new(Mutex::new(Vec::new()));
 
     let num_threads = 8;
@@ -124,7 +124,7 @@ fn test_log_manager_concurrent_appenders() {
 #[test]
 fn test_log_manager_concurrent_group_commit() {
     let log_path = temp_dir().join("test_concurrent_group_commit.log");
-    let manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let manager = Arc::new(WalManager::new(&log_path).unwrap());
 
     let num_threads = 10;
     let mut handles = Vec::new();
@@ -153,7 +153,7 @@ fn test_log_manager_concurrent_group_commit() {
 #[test]
 fn test_log_manager_auto_flush_on_capacity() {
     let log_path = temp_dir().join("test_auto_flush_capacity.log");
-    let manager = LogManager::new(&log_path).unwrap();
+    let manager = WalManager::new(&log_path).unwrap();
 
     // Append enough records to exceed the 4096-byte default capacity
     for _ in 0..100 {

@@ -5,7 +5,7 @@ use osirisdb::common::interner::Interner;
 use osirisdb::common::symbol::Symbol;
 
 fn setup(names: &[&str]) -> (CatalogManager, Vec<Symbol>) {
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let symbols = names.iter().map(|n| interner.intern(n)).collect();
     (CatalogManager::new(interner), symbols)
 }

@@ -6,7 +6,7 @@ use osirisdb::common::symbol::Symbol;
 
 /// Builds a `CatalogManager` and interns all provided names in one step.
 fn setup(names: &[&str]) -> (CatalogManager, Vec<Symbol>) {
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let symbols = names.iter().map(|n| interner.intern(n)).collect();
     (CatalogManager::new(interner), symbols)
 }

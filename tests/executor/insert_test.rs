@@ -3,7 +3,7 @@ use osirisdb::binder::Binder;
 use osirisdb::catalog::CatalogManager;
 use osirisdb::common::interner::Interner;
 use osirisdb::executor::Executor;
-use osirisdb::storage::Storage;
+use osirisdb::storage::StorageEngine;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -30,7 +30,7 @@ fn test_insert_1000_rows_performance() {
     let user_sym = interner.intern("postgres");
 
     let catalog = CatalogManager::new(interner);
-    let storage = Storage::new_or_create(&path).unwrap();
+    let storage = StorageEngine::new_or_create(&path).unwrap();
     let mut executor = Executor::new(catalog, user_sym, storage);
 
     // Create DB, Schema, and Table

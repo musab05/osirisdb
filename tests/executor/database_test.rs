@@ -8,7 +8,7 @@ use osirisdb::executor::{ExecutionResult, Executor};
 /// Builds an `Executor` and interns all provided names in one step.
 /// Returns the executor and the interned symbols in the same order as `names`.
 fn setup(names: &[&str]) -> (Executor, Vec<Symbol>) {
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let symbols: Vec<Symbol> = names.iter().map(|n| interner.intern(n)).collect();
     let catalog = CatalogManager::new(interner);
     let session = symbols[symbols.len() - 1]; // last name is always session user
@@ -32,19 +32,15 @@ fn stmt(name: Symbol, if_not_exists: bool) -> CreateDatabaseStmt {
 fn bind_and_execute(
     executor: &mut Executor,
     stmt: CreateDatabaseStmt,
-) -> osirisdb::executor::error::ExecutionError {
+) -> Result<ExecutionResult, osirisdb::executor::error::ExecutionError> {
     let binder = Binder::new(&executor.catalog, executor.session_user);
     let bound = binder.bind_create_database(stmt).expect("bind failed");
-    executor.execute_create_database(bound).unwrap_err()
+    executor.execute_create_database(bound)
 }
 
 /// Binds and executes successfully — panics if either step fails.
 fn bind_and_execute_ok(executor: &mut Executor, s: CreateDatabaseStmt) -> ExecutionResult {
-    let binder = Binder::new(&executor.catalog, executor.session_user);
-    let bound = binder.bind_create_database(s).expect("bind failed");
-    executor
-        .execute_create_database(bound)
-        .expect("execute failed")
+    bind_and_execute(executor, s).expect("execute failed")
 }
 
 // ── Basic execution ───────────────────────────────────────────────────────────
@@ -86,11 +82,7 @@ fn test_execute_if_not_exists_on_existing_db() {
     let (mut ex, s) = setup(&["mydb", "postgres"]);
     bind_and_execute_ok(&mut ex, stmt(s[0], false));
     // database now exists — IF NOT EXISTS should silently succeed
-    let binder = Binder::new(&ex.catalog, ex.session_user);
-    let bound = binder
-        .bind_create_database(stmt(s[0], true))
-        .expect("bind failed");
-    let result = ex.execute_create_database(bound).expect("execute failed");
+    let result = bind_and_execute(&mut ex, stmt(s[0], true)).expect("execute failed");
     assert_eq!(result, ExecutionResult::DatabaseCreated { name: s[0] });
 }
 
@@ -241,23 +233,20 @@ fn test_execute_is_template_defaults_false() {
 
 #[test]
 fn test_execute_creates_database_directory() {
-    use osirisdb::storage::Storage;
-    use std::path::PathBuf;
+    use osirisdb::storage::StorageEngine;
 
     let tmp = std::env::temp_dir().join("osirisdb_test_create_db");
     let _ = std::fs::remove_dir_all(&tmp); // clean up from previous runs
     std::fs::create_dir_all(&tmp).unwrap();
 
-    let mut interner = Interner::new();
+    let interner = Interner::new();
     let name = interner.intern("mydb");
     let session = interner.intern("postgres");
     let catalog = CatalogManager::new(interner);
-    let storage = Storage::new(&tmp).unwrap();
+    let storage = StorageEngine::new(&tmp).unwrap();
     let mut executor = Executor::new(catalog, session, storage);
 
-    let binder = Binder::new(&executor.catalog, session);
-    let bound = binder.bind_create_database(stmt(name, false)).unwrap();
-    executor.execute_create_database(bound).unwrap();
+    bind_and_execute(&mut executor, stmt(name, false)).unwrap();
 
     // database directory must exist
     assert!(tmp.join("mydb").exists());
