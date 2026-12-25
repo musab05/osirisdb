@@ -7,12 +7,12 @@ pub const TOAST_POINTER_SIZE: usize = 10;
 
 /// A 10-byte inline reference to an out-of-line TOAST payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ToastPointer {
+pub struct OverflowPointer {
     pub total_length: u32,
     pub first_page_id: u32,
 }
 
-impl ToastPointer {
+impl OverflowPointer {
     pub fn to_bytes(&self) -> [u8; TOAST_POINTER_SIZE] {
         let mut buf = [0u8; TOAST_POINTER_SIZE];
         buf[0] = TOAST_TAG_POINTER;

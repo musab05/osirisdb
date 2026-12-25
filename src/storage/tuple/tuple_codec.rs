@@ -7,9 +7,9 @@ use crate::{
     storage::{
         RelationFile,
         error::StorageError,
-        overflow::overflow_manager::ToastManager,
+        overflow::overflow_manager::OverflowManager,
         overflow::overflow_pointer::{
-            TOAST_POINTER_SIZE, TOAST_TAG_POINTER, TOAST_THRESHOLD, ToastPointer,
+            OverflowPointer, TOAST_POINTER_SIZE, TOAST_TAG_POINTER, TOAST_THRESHOLD,
         },
     },
 };
@@ -132,8 +132,8 @@ pub fn serialize_tuple_with_toast(
 
                 // Toast string if payload is large (> 128 bytes)
                 if bytes.len() > 128 {
-                    let first_page_id = ToastManager::write_payload(toast_file, bytes)?;
-                    let ptr = ToastPointer {
+                    let first_page_id = OverflowManager::write_payload(toast_file, bytes)?;
+                    let ptr = OverflowPointer {
                         total_length: bytes.len() as u32,
                         first_page_id,
                     };
@@ -238,7 +238,7 @@ pub fn decode_value_with_toast(
             // Check if this is a TOAST (tag == 0x01)
             if data[0] == TOAST_TAG_POINTER {
                 need(data, TOAST_POINTER_SIZE, "TOAST pointer")?;
-                let ptr = ToastPointer::from_bytes(&data[..TOAST_POINTER_SIZE])?;
+                let ptr = OverflowPointer::from_bytes(&data[..TOAST_POINTER_SIZE])?;
 
                 let toast_file = toast_file.ok_or_else(|| {
                     StorageError::TupleError(
@@ -246,7 +246,7 @@ pub fn decode_value_with_toast(
                     )
                 })?;
 
-                let payload_bytes = ToastManager::read_payload(toast_file, ptr.first_page_id)?;
+                let payload_bytes = OverflowManager::read_payload(toast_file, ptr.first_page_id)?;
                 let s = std::str::from_utf8(&payload_bytes).map_err(|_| {
                     StorageError::TupleError("invalid UTF-8 in TOAST string".into())
                 })?;

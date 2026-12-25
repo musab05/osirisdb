@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::storage::{
-    disk::RelationFile, error::StorageError, page::HeapPage, wal::wal_manager::LogManager,
+    disk::RelationFile, error::StorageError, page::HeapPage, wal::wal_manager::WalManager,
 };
 
 /// A fixed-capacity in-memory cache of [`HeapPage`]s backed by one or more
@@ -297,7 +297,7 @@ impl BufferPool {
     ///
     /// Returns [`StorageError::Io`] if any write fails. Remaining dirty
     /// frames are still flushed even after an error (best-effort).
-    pub fn flush_all(&mut self, log_manager: Option<&LogManager>) -> Result<(), StorageError> {
+    pub fn flush_all(&mut self, log_manager: Option<&WalManager>) -> Result<(), StorageError> {
         let mut last_err: Option<StorageError> = None;
         let mut files_written: HashSet<u32> = HashSet::new();
 
@@ -570,7 +570,7 @@ impl BufferPool {
     pub fn unregister_file(
         &mut self,
         file_id: u32,
-        log_manager: Option<&LogManager>,
+        log_manager: Option<&WalManager>,
     ) -> Result<(), StorageError> {
         if !self.relation_files.contains_key(&file_id) {
             return Err(StorageError::UnknownFile(file_id));
@@ -624,7 +624,7 @@ impl BufferPool {
     pub fn flush_file(
         &mut self,
         file_id: u32,
-        log_manager: Option<&LogManager>,
+        log_manager: Option<&WalManager>,
     ) -> Result<(), StorageError> {
         let mut last_err: Option<StorageError> = None;
         let mut any_written = false;

@@ -22,8 +22,8 @@ use crate::{
             tuple_codec::{deserialize_tuple, serialize_tuple_with_toast},
         },
         wal::{
-            wal_manager::LogManager,
-            wal_record::{LogRecord, RecordType},
+            wal_manager::WalManager,
+            wal_record::{WalRecord, WalRecordType},
         },
     },
 };
@@ -95,7 +95,7 @@ impl TableHeap {
         values: &[Value],
         interner: &Interner,
         mut txn: Option<&mut Transaction>,
-        log_manager: Option<&LogManager>,
+        log_manager: Option<&WalManager>,
     ) -> Result<(u32, u16), StorageError> {
         let (payload_bytes, has_toast) =
             serialize_tuple_with_toast(schema, values, interner, self.toast_file.as_mut())?;
@@ -145,11 +145,11 @@ impl TableHeap {
                     Some(pair) => pair,
                     None => (0, 0),
                 };
-                let mut record = LogRecord {
+                let mut record = WalRecord {
                     lsn: 0,
                     prev_lsn,
                     txt_id,
-                    record_type: RecordType::Insert,
+                    record_type: WalRecordType::Insert,
                     file_id: self.file_id,
                     page_id,
                     offset: slot_id,
@@ -191,11 +191,11 @@ impl TableHeap {
                     Some(pair) => pair,
                     None => (0, 0),
                 };
-                let mut record = LogRecord {
+                let mut record = WalRecord {
                     lsn: 0,
                     prev_lsn,
                     txt_id,
-                    record_type: RecordType::Insert,
+                    record_type: WalRecordType::Insert,
                     file_id: self.file_id,
                     page_id: new_page_id,
                     offset: slot_id,
@@ -312,7 +312,7 @@ impl TableHeap {
         rid: RecordId,
         mut txn: Option<&mut Transaction>,
         lock_manager: Option<&LockManager>,
-        log_manager: Option<&LogManager>,
+        log_manager: Option<&WalManager>,
     ) -> Result<bool, StorageError> {
         if let (Some(t), Some(lm)) = (txn.as_mut(), lock_manager) {
             let resource = LockResource::Row {
@@ -345,11 +345,11 @@ impl TableHeap {
                 None => (0, 0),
             };
 
-            let mut record = LogRecord {
+            let mut record = WalRecord {
                 lsn: 0,
                 prev_lsn,
                 txt_id,
-                record_type: RecordType::Delete,
+                record_type: WalRecordType::Delete,
                 file_id: self.file_id,
                 page_id: rid.page_id,
                 offset: rid.slot_id,
@@ -379,7 +379,7 @@ impl TableHeap {
         rid: RecordId,
         mut txn: Option<&mut Transaction>,
         lock_manager: Option<&LockManager>,
-        log_manager: Option<&LogManager>,
+        log_manager: Option<&WalManager>,
     ) -> Result<bool, StorageError> {
         if let (Some(t), Some(lm)) = (txn.as_mut(), lock_manager) {
             let resource = LockResource::Row {
@@ -421,11 +421,11 @@ impl TableHeap {
                 None => (0, 0),
             };
 
-            let mut record = LogRecord {
+            let mut record = WalRecord {
                 lsn: 0,
                 prev_lsn,
                 txt_id,
-                record_type: RecordType::Update,
+                record_type: WalRecordType::Update,
                 file_id: self.file_id,
                 page_id: rid.page_id,
                 offset: rid.slot_id,

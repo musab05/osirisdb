@@ -3,7 +3,7 @@ use osirisdb::{
     ast::{DataType, Value},
     catalog::objects::ColumnEntry,
     common::Interner,
-    storage::{BufferPool, StorageEngine, TableHeap, wal::wal_manager::LogManager},
+    storage::{BufferPool, StorageEngine, TableHeap, wal::wal_manager::WalManager},
 };
 use std::{
     hint::black_box,
@@ -96,7 +96,7 @@ fn bench_table_heap_insert(c: &mut Criterion) {
 
     // Benchmark 2: Insert with WAL
     let log_path = tmp.join("bench_wal.log");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let mut th_wal = TableHeap::open(&storage, "bench_db", "public", "table_wal").unwrap();
     c.bench_function("table_heap_insert_with_wal", |b| {
         b.iter(|| {
@@ -124,7 +124,7 @@ fn bench_checkpoint_manager(c: &mut Criterion) {
 
     let log_path = tmp.join("bench_ckpt.log");
     let meta_path = tmp.join("checkpoint.meta");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(10)));
     let file_registry = Arc::new(FileRegistry::open_or_create(&tmp).unwrap());
     let tm = Arc::new(TransactionManager::new(
@@ -155,7 +155,7 @@ fn bench_checkpoint_manager(c: &mut Criterion) {
 }
 
 fn bench_aries_recovery(c: &mut Criterion) {
-    use osirisdb::storage::{FileRegistry, RecoveryEngine, TransactionManager};
+    use osirisdb::storage::{FileRegistry, RecoveryManager, TransactionManager};
 
     let tmp = std::env::temp_dir().join("osirisdb_bench_recovery");
     let _ = std::fs::remove_dir_all(&tmp);
@@ -170,7 +170,7 @@ fn bench_aries_recovery(c: &mut Criterion) {
 
     let log_path = tmp.join("wal.log");
     let meta_path = tmp.join("checkpoint.meta");
-    let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(10)));
     let tm = Arc::new(TransactionManager::new(
         Arc::clone(&log_manager),
@@ -233,8 +233,9 @@ fn bench_aries_recovery(c: &mut Criterion) {
     // Benchmark full ARIES Recovery Engine (Analysis + Redo + Undo)
     c.bench_function("aries_recovery_engine_recover", |b| {
         b.iter(|| {
-            let log_mgr = Arc::new(LogManager::new(&log_path).unwrap());
-            let engine = RecoveryEngine::new(&log_path, &meta_path, Arc::clone(&registry), log_mgr);
+            let log_mgr = Arc::new(WalManager::new(&log_path).unwrap());
+            let engine =
+                RecoveryManager::new(&log_path, &meta_path, Arc::clone(&registry), log_mgr);
             black_box(engine.recover().unwrap());
         })
     });

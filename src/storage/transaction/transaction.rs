@@ -1,7 +1,7 @@
 use crate::storage::transaction::lock::lock_resource::LockResource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TxnStatus {
+pub enum TransactionState {
     Active,
     Committed,
     Aborted,
@@ -13,7 +13,7 @@ pub struct Transaction {
     pub txn_id: u64,
 
     /// Current transaction state (Active, Committed, Aborted).
-    pub status: TxnStatus,
+    pub status: TransactionState,
 
     /// The LSN of the most recent log record written by this transaction.
     /// This forms the backward link (prev_lsn) for undo.
@@ -30,7 +30,7 @@ impl Transaction {
     pub fn new(txn_id: u64) -> Self {
         Self {
             txn_id,
-            status: TxnStatus::Active,
+            status: TransactionState::Active,
             last_lsn: 0,
             held_locks: Vec::new(),
         }

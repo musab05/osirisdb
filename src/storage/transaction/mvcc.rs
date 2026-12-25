@@ -1,12 +1,13 @@
 use crate::storage::{
-    Clog, ClogStatus, TupleHeader, TupleInfoMask, transaction::snapshot::Snapshot,
+    TransactionCommitStatus, TransactionStatusStore, TupleHeader, TupleInfoMask,
+    transaction::snapshot::Snapshot,
 };
 
 /// Visibility follows rules
 pub fn is_tuple_visible(
     header: &mut TupleHeader,
     snapshot: &Snapshot,
-    clog: &Clog,
+    clog: &TransactionStatusStore,
     current_tx: u64,
 ) -> bool {
     // Rule 1 - Self - inserted tuples
@@ -66,7 +67,12 @@ pub fn is_tuple_visible(
     false
 }
 
-fn is_tx_committed(txn_id: u64, header: &mut TupleHeader, is_xmin: bool, clog: &Clog) -> bool {
+fn is_tx_committed(
+    txn_id: u64,
+    header: &mut TupleHeader,
+    is_xmin: bool,
+    clog: &TransactionStatusStore,
+) -> bool {
     let hint_flag = if is_xmin {
         TupleInfoMask::XMIN_COMMITTED
     } else {
@@ -78,7 +84,7 @@ fn is_tx_committed(txn_id: u64, header: &mut TupleHeader, is_xmin: bool, clog: &
     }
 
     match clog.get_status(txn_id) {
-        ClogStatus::Committed => {
+        TransactionCommitStatus::Committed => {
             // Set hint bit so future skip CLOG
             header.infomask |= hint_flag;
             true
@@ -87,7 +93,12 @@ fn is_tx_committed(txn_id: u64, header: &mut TupleHeader, is_xmin: bool, clog: &
     }
 }
 
-fn is_tx_aborted(txn_id: u64, header: &mut TupleHeader, is_xmin: bool, clog: &Clog) -> bool {
+fn is_tx_aborted(
+    txn_id: u64,
+    header: &mut TupleHeader,
+    is_xmin: bool,
+    clog: &TransactionStatusStore,
+) -> bool {
     let hint_flag = if is_xmin {
         TupleInfoMask::XMIN_ABORTED
     } else {
@@ -99,7 +110,7 @@ fn is_tx_aborted(txn_id: u64, header: &mut TupleHeader, is_xmin: bool, clog: &Cl
     }
 
     match clog.get_status(txn_id) {
-        ClogStatus::Aborted => {
+        TransactionCommitStatus::Aborted => {
             header.infomask |= hint_flag;
             true
         }

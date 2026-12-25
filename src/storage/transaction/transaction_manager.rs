@@ -7,16 +7,16 @@ use std::{
 };
 
 use crate::storage::{
-    BufferPool, FileRegistry, RecoveryEngine, RelationFile, StorageError,
+    BufferPool, FileRegistry, RecoveryManager, RelationFile, StorageError,
     transaction::{
         lock::lock_manager::LockManager,
         snapshot::Snapshot,
-        transaction::{Transaction, TxnStatus},
-        transaction_status_store::{Clog, ClogStatus},
+        transaction::{Transaction, TransactionState},
+        transaction_status_store::{TransactionCommitStatus, TransactionStatusStore},
     },
     wal::{
-        wal_manager::LogManager,
-        wal_record::{LogRecord, RecordType},
+        wal_manager::WalManager,
+        wal_record::{WalRecord, WalRecordType},
     },
 };
 
@@ -28,10 +28,10 @@ pub struct TransactionManager {
     active_txns: Mutex<HashMap<u64, Transaction>>,
 
     /// Shared global WAL log manager.
-    log_manager: Arc<LogManager>,
+    log_manager: Arc<WalManager>,
 
     /// Commit log (CLOG) tracking the final committed/aborted status of every transaction.
-    clog: Arc<Clog>,
+    clog: Arc<TransactionStatusStore>,
 
     /// Registry mapping file_id → on-disk path, used during undo to re-open heap files.
     file_registry: Arc<FileRegistry>,
@@ -46,7 +46,7 @@ pub struct TransactionManager {
 
 impl TransactionManager {
     pub fn new(
-        log_manager: Arc<LogManager>,
+        log_manager: Arc<WalManager>,
         file_registry: Arc<FileRegistry>,
         buffer_pool: Arc<Mutex<BufferPool>>,
     ) -> Self {
@@ -54,7 +54,7 @@ impl TransactionManager {
             next_txn_id: AtomicU64::new(1), // start at 1 (0 = "no txn")
             active_txns: Mutex::new(HashMap::new()),
             log_manager,
-            clog: Arc::new(Clog::new()),
+            clog: Arc::new(TransactionStatusStore::new()),
             file_registry,
             buffer_pool,
             lock_manager: Arc::new(LockManager::new()),
@@ -66,11 +66,11 @@ impl TransactionManager {
         let txn_id = self.next_txn_id.fetch_add(1, Ordering::SeqCst);
 
         // Create a BEGIN log record (no page data, just lifecycle)
-        let mut record = LogRecord {
-            lsn: 0,      // LogManager is going to assign the real lsn
+        let mut record = WalRecord {
+            lsn: 0,      // WalManager is going to assign the real lsn
             prev_lsn: 0, // First record in this transaction chain -> no predecessor
             txt_id: txn_id,
-            record_type: RecordType::Begin,
+            record_type: WalRecordType::Begin,
             file_id: 0, // N/A for lifecycle records
             page_id: 0,
             offset: 0,
@@ -90,18 +90,19 @@ impl TransactionManager {
         self.active_txns.lock().unwrap().insert(txn_id, txn.clone());
 
         // mark as InProgress in CLOG
-        self.clog.set_status(txn_id, ClogStatus::InProgress);
+        self.clog
+            .set_status(txn_id, TransactionCommitStatus::InProgress);
 
         Ok(txn)
     }
 
     pub fn commit(&self, txn: &mut Transaction) -> Result<(), StorageError> {
         // Creating COMMIT log record, chaining prev_lsn to txn's last record
-        let mut record = LogRecord {
+        let mut record = WalRecord {
             lsn: 0,
             prev_lsn: txn.last_lsn, // Backward chain link
             txt_id: txn.txn_id,
-            record_type: RecordType::Commit,
+            record_type: WalRecordType::Commit,
             file_id: 0,
             page_id: 0,
             offset: 0,
@@ -122,10 +123,11 @@ impl TransactionManager {
         self.lock_manager.release_all(txn)?;
 
         // Update transaction status
-        txn.status = TxnStatus::Committed;
+        txn.status = TransactionState::Committed;
 
         // Record committed status in CLOG
-        self.clog.set_status(txn.txn_id, ClogStatus::Committed);
+        self.clog
+            .set_status(txn.txn_id, TransactionCommitStatus::Committed);
 
         // Remove from Active Transaction Table
         self.active_txns.lock().unwrap().remove(&txn.txn_id);
@@ -136,8 +138,8 @@ impl TransactionManager {
     pub fn abort(&self, txn: &mut Transaction) -> Result<(), StorageError> {
         // Read WAL records from disk to build the backward chain
         let log_path = self.log_manager.log_path();
-        let records = RecoveryEngine::read_log_records(&log_path)?;
-        let lsn_map: HashMap<u64, &LogRecord> = records.iter().map(|r| (r.lsn, r)).collect();
+        let records = RecoveryManager::read_log_records(&log_path)?;
+        let lsn_map: HashMap<u64, &WalRecord> = records.iter().map(|r| (r.lsn, r)).collect();
 
         // Start from txn.last_lsn and walk backward
         let mut next_lsn = txn.last_lsn;
@@ -150,7 +152,7 @@ impl TransactionManager {
             next_lsn = record.prev_lsn;
 
             match record.record_type {
-                RecordType::Insert => {
+                WalRecordType::Insert => {
                     // Undo Insert: delete the inserted tuple from the buffer pool page
                     let mut bp = self.buffer_pool.lock().unwrap();
 
@@ -174,11 +176,11 @@ impl TransactionManager {
 
                     bp.get_page_mut(frame_id).delete_tuple(record.offset);
 
-                    let mut clr = LogRecord {
+                    let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
                         txt_id: txn.txn_id,
-                        record_type: RecordType::Compensation,
+                        record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
                         offset: record.offset,
@@ -192,7 +194,7 @@ impl TransactionManager {
                     bp.get_page_mut(frame_id).set_page_lsn(clr_lsn.0);
                     bp.unpin_page(frame_id, true);
                 }
-                RecordType::Delete => {
+                WalRecordType::Delete => {
                     // Undo Delete: re-insert before_image into the buffer pool page
                     let mut bp = self.buffer_pool.lock().unwrap();
 
@@ -216,11 +218,11 @@ impl TransactionManager {
 
                     bp.get_page_mut(frame_id).insert_tuple(&record.before_image);
 
-                    let mut clr = LogRecord {
+                    let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
                         txt_id: txn.txn_id,
-                        record_type: RecordType::Compensation,
+                        record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
                         offset: record.offset,
@@ -234,7 +236,7 @@ impl TransactionManager {
                     bp.get_page_mut(frame_id).set_page_lsn(clr_lsn.0);
                     bp.unpin_page(frame_id, true);
                 }
-                RecordType::Update => {
+                WalRecordType::Update => {
                     // Undo Update: delete updated tuple, re-insert before_image
                     let mut bp = self.buffer_pool.lock().unwrap();
 
@@ -259,11 +261,11 @@ impl TransactionManager {
                     bp.get_page_mut(frame_id).delete_tuple(record.offset);
                     bp.get_page_mut(frame_id).insert_tuple(&record.before_image);
 
-                    let mut clr = LogRecord {
+                    let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
                         txt_id: txn.txn_id,
-                        record_type: RecordType::Compensation,
+                        record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
                         offset: record.offset,
@@ -277,7 +279,7 @@ impl TransactionManager {
                     bp.get_page_mut(frame_id).set_page_lsn(clr_lsn.0);
                     bp.unpin_page(frame_id, true);
                 }
-                RecordType::Compensation => {
+                WalRecordType::Compensation => {
                     // CLRs are never undone — follow prev_lsn to bypass already undone operations
                 }
                 _ => {} // Begin, Commit, Abort — skip
@@ -285,11 +287,11 @@ impl TransactionManager {
         }
 
         // Create ABORT log record (prev_lsn points to last CLR or operation)
-        let mut record = LogRecord {
+        let mut record = WalRecord {
             lsn: 0,
             prev_lsn: txn.last_lsn,
             txt_id: txn.txn_id,
-            record_type: RecordType::Abort,
+            record_type: WalRecordType::Abort,
             file_id: 0,
             page_id: 0,
             offset: 0,
@@ -307,10 +309,11 @@ impl TransactionManager {
         self.lock_manager.release_all(txn)?;
 
         // Update transaction status
-        txn.status = TxnStatus::Aborted;
+        txn.status = TransactionState::Aborted;
 
         // Record aborted status in CLOG
-        self.clog.set_status(txn.txn_id, ClogStatus::Aborted);
+        self.clog
+            .set_status(txn.txn_id, TransactionCommitStatus::Aborted);
 
         // Remove from Active Transaction Table
         self.active_txns.lock().unwrap().remove(&txn.txn_id);
@@ -328,8 +331,8 @@ impl TransactionManager {
         self.active_txns.lock().unwrap().len()
     }
 
-    /// Returns a reference to the shared [`LogManager`].
-    pub fn log_manager(&self) -> &Arc<LogManager> {
+    /// Returns a reference to the shared [`WalManager`].
+    pub fn log_manager(&self) -> &Arc<WalManager> {
         &self.log_manager
     }
 
@@ -361,8 +364,8 @@ impl TransactionManager {
         }
     }
 
-    /// Returns a reference to the shared [`Clog`].
-    pub fn clog(&self) -> &Arc<Clog> {
+    /// Returns a reference to the shared [`TransactionStatusStore`].
+    pub fn clog(&self) -> &Arc<TransactionStatusStore> {
         &self.clog
     }
 

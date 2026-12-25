@@ -2,29 +2,29 @@ use std::sync::RwLock;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClogStatus {
+pub enum TransactionCommitStatus {
     InProgress = 0b00,
     Committed = 0b01,
     Aborted = 0b10,
 }
 
-impl From<u8> for ClogStatus {
+impl From<u8> for TransactionCommitStatus {
     fn from(val: u8) -> Self {
         match val & 0b11 {
-            0b01 => ClogStatus::Committed,
-            0b10 => ClogStatus::Aborted,
-            _ => ClogStatus::InProgress,
+            0b01 => TransactionCommitStatus::Committed,
+            0b10 => TransactionCommitStatus::Aborted,
+            _ => TransactionCommitStatus::InProgress,
         }
     }
 }
 
-pub struct Clog {
+pub struct TransactionStatusStore {
     /// In memory bytes array or page buffer mapping txn_id to status bits.
     /// Can starts as a concurrent memory array or file backed buffer.
     status_bytes: RwLock<Vec<u8>>,
 }
 
-impl Clog {
+impl TransactionStatusStore {
     pub fn new() -> Self {
         Self {
             status_bytes: RwLock::new(Vec::new()),
@@ -32,7 +32,7 @@ impl Clog {
     }
 
     /// Sets teh status of transaction `txn_id`
-    pub fn set_status(&self, txn_id: u64, status: ClogStatus) {
+    pub fn set_status(&self, txn_id: u64, status: TransactionCommitStatus) {
         if txn_id == 0 {
             return;
         }
@@ -51,9 +51,9 @@ impl Clog {
     }
 
     /// Read the status of transaction `txn_id`
-    pub fn get_status(&self, txn_id: u64) -> ClogStatus {
+    pub fn get_status(&self, txn_id: u64) -> TransactionCommitStatus {
         if txn_id == 0 {
-            return ClogStatus::Committed; // txn 0 = bootstrap/frozen
+            return TransactionCommitStatus::Committed; // txn 0 = bootstrap/frozen
         }
 
         let byte_idx = (txn_id / 4) as usize;
@@ -61,10 +61,10 @@ impl Clog {
 
         let lock = self.status_bytes.read().unwrap();
         if byte_idx >= lock.len() {
-            return ClogStatus::InProgress;
+            return TransactionCommitStatus::InProgress;
         }
 
         let raw = (lock[byte_idx] >> bit_offset) & 0b11;
-        ClogStatus::from(raw)
+        TransactionCommitStatus::from(raw)
     }
 }

@@ -511,7 +511,7 @@ mod tests {
         let (bytes, has_toast) =
             serialize_tuple_with_toast(&schema, &row, &interner, Some(toast_file)).unwrap();
         assert!(has_toast);
-        // The inline tuple size should now be very small (NULL bitmap + 8B int + 10B ToastPointer)
+        // The inline tuple size should now be very small (NULL bitmap + 8B int + 10B OverflowPointer)
         assert!(bytes.len() < 100);
 
         // Deserializing with the toast file should reassemble the full 3000-byte string
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn table_heap_with_log_manager_assigns_page_lsn() {
-        use osirisdb::storage::wal::wal_manager::LogManager;
+        use osirisdb::storage::wal::wal_manager::WalManager;
         use std::sync::Arc;
 
         let path = env::temp_dir().join("osirisdb_th_wal_test");
@@ -546,7 +546,7 @@ mod tests {
         std::fs::create_dir_all(storage.schema_path("test_db", "test_schema")).unwrap();
 
         let log_path = path.join("test_wal.log");
-        let log_manager = Arc::new(LogManager::new(&log_path).unwrap());
+        let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
 
         let mut th = TableHeap::open(&storage, "test_db", "test_schema", "users").unwrap();
 
@@ -581,8 +581,8 @@ mod tests {
 
     #[test]
     fn buffer_pool_flush_all_enforces_wal_flush_rule() {
-        use osirisdb::storage::wal::wal_manager::LogManager;
-        use osirisdb::storage::wal::wal_record::{LogRecord, RecordType};
+        use osirisdb::storage::wal::wal_manager::WalManager;
+        use osirisdb::storage::wal::wal_record::{WalRecord, WalRecordType};
         use std::sync::Arc;
 
         let p = tmp("bp_wal_flush_all");
@@ -590,7 +590,7 @@ mod tests {
         rm(&p);
         rm(&log_p);
 
-        let log_manager = Arc::new(LogManager::new(&log_p).unwrap());
+        let log_manager = Arc::new(WalManager::new(&log_p).unwrap());
         let hf = RelationFile::open(&p).unwrap();
 
         let mut bp = BufferPool::new(4);
@@ -598,11 +598,11 @@ mod tests {
 
         let (page_id, frame_id) = bp.new_page(0).unwrap();
 
-        let mut dummy = LogRecord {
+        let mut dummy = WalRecord {
             lsn: 0,
             prev_lsn: 0,
             txt_id: 1,
-            record_type: RecordType::Insert,
+            record_type: WalRecordType::Insert,
             file_id: 1,
             page_id,
             offset: 0,

@@ -65,7 +65,7 @@ impl RelationFile {
     /// If the file length is not an exact multiple of `PAGE_SIZE`, the
     /// trailing partial block is silently ignored — `num_pages` is
     /// computed by integer division (`len / PAGE_SIZE`). This can happen
-    /// if a previous write was interrupted mid-page; the global RecoveryEngine
+    /// if a previous write was interrupted mid-page; the global RecoveryManager
     ///  handles crash recovery via the centralized WAL.
     ///
     /// # Errors
@@ -158,7 +158,7 @@ impl RelationFile {
     /// # Durability Note
     ///
     /// The write goes to the OS page cache without an immediate `fsync`.
-    /// Durability is ensured by the global [`LogManager`] WAL — the
+    /// Durability is ensured by the global [`WalManager`] WAL — the
     /// [`BufferPool`] enforces `page_lsn <= flushed_lsn` before any
     /// dirty page hits disk. Call [`Self::sync()`] to force an `fsync`.
     pub fn write_page(&mut self, page_id: u32, page: &HeapPage) -> Result<(), StorageError> {

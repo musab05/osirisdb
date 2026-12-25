@@ -1,6 +1,6 @@
 //! Write-Ahead Log (WAL) Manager with Group Commit support.
 //!
-//! The [`LogManager`] coordinates all WAL record appending, atomic LSN allocation,
+//! The [`WalManager`] coordinates all WAL record appending, atomic LSN allocation,
 //! asynchronous group commits, and disk synchronization for the OsirisDB storage engine.
 
 use std::{
@@ -18,8 +18,8 @@ use std::{
 use crate::storage::{
     StorageError,
     wal::{
-        wal_buffer::{DoubleBuffer, LogManagerInner},
-        wal_record::LogRecord,
+        wal_buffer::{WalDoubleBuffer, WalManagerInner},
+        wal_record::WalRecord,
     },
 };
 
@@ -29,19 +29,19 @@ pub struct Lsn(pub u64);
 
 /// Coordinates the Write-Ahead Log (WAL) for transactions and buffer pool synchronization.
 ///
-/// `LogManager` is thread-safe and supports high-throughput concurrent logging via:
+/// `WalManager` is thread-safe and supports high-throughput concurrent logging via:
 /// 1. **Lock-free LSN generation:** Atomic CPU instructions allocate unique monotonic LSNs.
 /// 2. **Group Commit:** Committing transactions sleep on a condition variable until a background
 ///    thread batches pending writes into a single `fsync`.
-pub struct LogManager {
+pub struct WalManager {
     /// Shared state across caller threads and background flusher thread.
-    inner: Arc<LogManagerInner>,
+    inner: Arc<WalManagerInner>,
 
     /// Handle to the background flusher thread (joined cleanly on drop).
     flusher_handle: Option<JoinHandle<()>>,
 }
 
-impl LogManager {
+impl WalManager {
     /// Opens or creates a WAL file at `log_path` and spawns the background flusher thread.
     ///
     /// # Errors
@@ -68,9 +68,9 @@ impl LogManager {
             .map_err(|e| StorageError::io(log_path.as_ref(), e))?;
 
         let capacity = wal_buffers.max(1024);
-        let inner = Arc::new(LogManagerInner {
+        let inner = Arc::new(WalManagerInner {
             file: Mutex::new(file),
-            buffers: Mutex::new(DoubleBuffer {
+            buffers: Mutex::new(WalDoubleBuffer {
                 active: Vec::with_capacity(capacity),
                 flush: Vec::with_capacity(capacity),
             }),
@@ -86,7 +86,7 @@ impl LogManager {
             Self::flusher_loop(inner_clone);
         });
 
-        Ok(LogManager {
+        Ok(WalManager {
             inner,
             flusher_handle: Some(flusher_handle),
         })
@@ -100,7 +100,7 @@ impl LogManager {
     /// # Errors
     ///
     /// Returns [`StorageError`] if an automatic buffer flush fails.
-    pub fn append_record(&self, record: &mut LogRecord) -> Result<Lsn, StorageError> {
+    pub fn append_record(&self, record: &mut WalRecord) -> Result<Lsn, StorageError> {
         // Atomically get and increment the LSN
         let assigned_lsn = self.inner.next_lsn.fetch_add(1, Ordering::SeqCst);
         record.lsn = assigned_lsn;
@@ -135,7 +135,7 @@ impl LogManager {
     }
 
     /// Internal helper that drains the in-memory buffer, syncs to disk, and notifies waiting threads.
-    fn flush_internal(inner: &LogManagerInner) -> Result<(), StorageError> {
+    fn flush_internal(inner: &WalManagerInner) -> Result<(), StorageError> {
         // 1. Swap active <-> flush under lock
         {
             let mut bufs = inner.buffers.lock().unwrap();
@@ -204,7 +204,7 @@ impl LogManager {
     }
 
     /// Continuous background loop that flushes pending records every 5 milliseconds.
-    fn flusher_loop(inner: Arc<LogManagerInner>) {
+    fn flusher_loop(inner: Arc<WalManagerInner>) {
         while inner.is_running.load(Ordering::Relaxed) {
             thread::sleep(time::Duration::from_millis(5)); // Batch flush interval
             let _ = Self::flush_internal(&inner);
@@ -245,7 +245,7 @@ impl LogManager {
             }
 
             let rec_slice = &wal_bytes[cursor..cursor + record_size];
-            let record = LogRecord::deserialize(rec_slice)?;
+            let record = WalRecord::deserialize(rec_slice)?;
 
             if record.lsn >= min_lsn {
                 kept.push(record);
@@ -295,7 +295,7 @@ impl LogManager {
     }
 }
 
-impl Drop for LogManager {
+impl Drop for WalManager {
     /// Signals the background flusher thread to exit and joins it before destruction.
     fn drop(&mut self) {
         self.inner.is_running.store(false, Ordering::Relaxed);

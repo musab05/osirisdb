@@ -11,9 +11,9 @@ pub const OVERFLOW_HEADER_SIZE: usize = 12;
 pub const MAX_OVERFLOW_PAYLOAD_PER_PAGE: usize = PAGE_SIZE - HEADER_SIZE - OVERFLOW_HEADER_SIZE; // 8156 bytes
 
 /// Manages writing and reading multi-page TOAST payload chains in a `.toast` file.
-pub struct ToastManager;
+pub struct OverflowManager;
 
-impl ToastManager {
+impl OverflowManager {
     /// Writes a large byte slice into chained overflow pages in `toast_file`.
     ///
     /// Returns the `first_page_id` of the overflow chain.

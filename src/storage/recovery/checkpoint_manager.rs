@@ -6,13 +6,13 @@ use std::{
 };
 
 use crate::storage::{
-    BufferPool, LogManager, StorageError, TransactionManager,
+    BufferPool, StorageError, TransactionManager, WalManager,
     recovery::checkpoint_data::CheckpointData,
-    wal::wal_record::{LogRecord, RecordType},
+    wal::wal_record::{WalRecord, WalRecordType},
 };
 
 pub struct CheckpointManager {
-    log_manager: Arc<LogManager>,
+    log_manager: Arc<WalManager>,
     txn_manager: Arc<TransactionManager>,
     meta_path: PathBuf,
     buffer_pool: Arc<Mutex<BufferPool>>,
@@ -20,7 +20,7 @@ pub struct CheckpointManager {
 
 impl CheckpointManager {
     pub fn new(
-        log_manager: Arc<LogManager>,
+        log_manager: Arc<WalManager>,
         txn_manager: Arc<TransactionManager>,
         meta_path: impl AsRef<Path>,
         buffer_pool: Arc<Mutex<BufferPool>>,
@@ -35,11 +35,11 @@ impl CheckpointManager {
 
     pub fn checkpoint(&self) -> Result<u64, StorageError> {
         // Write CheckpointBegin
-        let mut begin_record = LogRecord {
+        let mut begin_record = WalRecord {
             lsn: 0,
             prev_lsn: 0,
             txt_id: 0,
-            record_type: RecordType::CheckpointBegin,
+            record_type: WalRecordType::CheckpointBegin,
             file_id: 0,
             page_id: 0,
             offset: 0,
@@ -69,11 +69,11 @@ impl CheckpointManager {
         };
 
         // Write checkpoint with serialized data after_iamge
-        let mut end_record = LogRecord {
+        let mut end_record = WalRecord {
             lsn: 0,
             prev_lsn: 0,
             txt_id: 0,
-            record_type: RecordType::CheckpointEnd,
+            record_type: WalRecordType::CheckpointEnd,
             file_id: 0,
             page_id: 0,
             offset: 0,

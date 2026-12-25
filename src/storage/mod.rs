@@ -47,16 +47,16 @@ pub use heap::TableHeap;
 pub use index::BPlusTreeIndex;
 pub use recovery::{
     checkpoint_data::CheckpointData, checkpoint_manager::CheckpointManager,
-    recovery_manager::RecoveryEngine,
+    recovery_manager::RecoveryManager,
 };
 pub use transaction::{
     mvcc::is_tuple_visible,
     snapshot::Snapshot,
-    transaction::{Transaction, TxnStatus},
+    transaction::{Transaction, TransactionState},
     transaction_manager::TransactionManager,
-    transaction_status_store::{Clog, ClogStatus},
+    transaction_status_store::{TransactionCommitStatus, TransactionStatusStore},
 };
 pub use tuple::{RecordId, TUPLE_HEADER_SIZE, TupleHeader, TupleInfoMask};
-pub use wal::wal_manager::LogManager;
+pub use wal::wal_manager::WalManager;
 
 pub use engine::StorageEngine;

@@ -8,23 +8,23 @@ use std::{
 };
 
 use crate::storage::{
-    CheckpointData, FileRegistry, LogManager, RelationFile, StorageError,
-    wal::wal_record::{LogRecord, RecordType},
+    CheckpointData, FileRegistry, RelationFile, StorageError, WalManager,
+    wal::wal_record::{WalRecord, WalRecordType},
 };
 
-pub struct RecoveryEngine {
+pub struct RecoveryManager {
     log_path: PathBuf,
     meta_path: PathBuf,
     file_registry: Arc<FileRegistry>,
-    log_manager: Arc<LogManager>,
+    log_manager: Arc<WalManager>,
 }
 
-impl RecoveryEngine {
+impl RecoveryManager {
     pub fn new(
         log_path: impl AsRef<Path>,
         meta_path: impl AsRef<Path>,
         file_registry: Arc<FileRegistry>,
-        log_manager: Arc<LogManager>,
+        log_manager: Arc<WalManager>,
     ) -> Self {
         Self {
             log_path: log_path.as_ref().to_path_buf(),
@@ -34,8 +34,8 @@ impl RecoveryEngine {
         }
     }
 
-    /// Helper that sequentially reads and deserializes all [`LogRecord`]s from the WAL file.
-    pub fn read_log_records(log_path: &Path) -> Result<Vec<LogRecord>, StorageError> {
+    /// Helper that sequentially reads and deserializes all [`WalRecord`]s from the WAL file.
+    pub fn read_log_records(log_path: &Path) -> Result<Vec<WalRecord>, StorageError> {
         if !log_path.exists() {
             return Ok(Vec::new());
         }
@@ -68,7 +68,7 @@ impl RecoveryEngine {
             }
 
             let rec_slice = &bytes[cursor..cursor + record_size];
-            let record = LogRecord::deserialize(rec_slice)?;
+            let record = WalRecord::deserialize(rec_slice)?;
             records.push(record);
             cursor += record_size;
         }
@@ -79,7 +79,7 @@ impl RecoveryEngine {
     /// Analyze - Returns: (ATT: txn_id -> last_lsn, DPT: (file_id, page_id) -> rec_lsn, redo_lsn)
     pub fn analyze(
         &self,
-        records: &[LogRecord],
+        records: &[WalRecord],
         start_lsn: u64,
     ) -> (HashMap<u64, u64>, HashMap<(u32, u32), u64>, u64) {
         let mut att: HashMap<u64, u64> = HashMap::new();
@@ -92,15 +92,15 @@ impl RecoveryEngine {
             }
 
             match record.record_type {
-                RecordType::Begin => {
+                WalRecordType::Begin => {
                     // Transaction statrted Add to ATT: txn_id -> record.lsn
                     att.insert(record.txt_id, record.lsn);
                 }
-                RecordType::Commit | RecordType::Abort => {
+                WalRecordType::Commit | WalRecordType::Abort => {
                     // Transaction finished Remove from ATT
                     att.remove(&record.txt_id);
                 }
-                RecordType::Insert | RecordType::Update | RecordType::Delete => {
+                WalRecordType::Insert | WalRecordType::Update | WalRecordType::Delete => {
                     // Update ATT: transaction's latest LSN is this record
                     att.insert(record.txt_id, record.lsn);
 
@@ -108,11 +108,11 @@ impl RecoveryEngine {
                     let page_key = (record.file_id, record.page_id);
                     dpt.entry(page_key).or_insert(record.lsn);
                 }
-                RecordType::Compensation => {
+                WalRecordType::Compensation => {
                     // CLR record: update txn's last_lsn
                     att.insert(record.txt_id, record.lsn);
                 }
-                RecordType::CheckpointEnd => {
+                WalRecordType::CheckpointEnd => {
                     // Load snapshot of active transactions and dirty pages from after_image!
                     if let Ok(ckpt_data) = CheckpointData::deserialize(&record.after_image) {
                         for (txn_id, last_lsn) in ckpt_data.active_txns {
@@ -123,7 +123,7 @@ impl RecoveryEngine {
                         }
                     }
                 }
-                RecordType::CheckpointBegin => {}
+                WalRecordType::CheckpointBegin => {}
             }
         }
 
@@ -136,7 +136,7 @@ impl RecoveryEngine {
     /// Redo — Re-applies all missing changes from redo_lsn forward.
     pub fn redo(
         &self,
-        records: &[LogRecord],
+        records: &[WalRecord],
         redo_lsn: u64,
         dpt: &HashMap<(u32, u32), u64>,
     ) -> Result<(), StorageError> {
@@ -148,10 +148,10 @@ impl RecoveryEngine {
 
             // Check if this record type modifies physical pages
             match record.record_type {
-                RecordType::Insert
-                | RecordType::Update
-                | RecordType::Delete
-                | RecordType::Compensation => {}
+                WalRecordType::Insert
+                | WalRecordType::Update
+                | WalRecordType::Delete
+                | WalRecordType::Compensation => {}
                 _ => continue, // Skip Begin, Commit, Abort, Checkpoints
             }
 
@@ -189,14 +189,14 @@ impl RecoveryEngine {
 
             // Re-apply the operation to the page
             match record.record_type {
-                RecordType::Insert | RecordType::Compensation => {
+                WalRecordType::Insert | WalRecordType::Compensation => {
                     page.insert_tuple(&record.after_image);
                 }
-                RecordType::Update => {
+                WalRecordType::Update => {
                     page.delete_tuple(record.offset);
                     page.insert_tuple(&record.after_image);
                 }
-                RecordType::Delete => {
+                WalRecordType::Delete => {
                     page.delete_tuple(record.offset);
                 }
 
@@ -215,15 +215,15 @@ impl RecoveryEngine {
     /// Undo — Rolls back all active/uncommitted transactions backward.
     pub fn undo(
         &self,
-        records: &[LogRecord],
+        records: &[WalRecord],
         att: HashMap<u64, u64>, // loser transactions: txn_id -> last_lsn
     ) -> Result<(), StorageError> {
         if att.is_empty() {
             return Ok(());
         }
 
-        // Build an index for O(1) lookup: lsn -> &LogRecord
-        let lsn_map: HashMap<u64, &LogRecord> = records.iter().map(|r| (r.lsn, r)).collect();
+        // Build an index for O(1) lookup: lsn -> &WalRecord
+        let lsn_map: HashMap<u64, &WalRecord> = records.iter().map(|r| (r.lsn, r)).collect();
 
         // Active undo list containing the next LSN to undo for each loser transaction
         let mut to_undo: HashMap<u64, u64> = att;
@@ -240,7 +240,7 @@ impl RecoveryEngine {
 
             // If this record modified a page, apply the reverse (undo) operation
             match record.record_type {
-                RecordType::Insert => {
+                WalRecordType::Insert => {
                     // Undo Insert: Delete the inserted tuple from the page
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
@@ -254,11 +254,11 @@ impl RecoveryEngine {
                         }
                     }
                     // Write a Compensation Log Record (CLR)
-                    let mut clr = LogRecord {
+                    let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
                         txt_id: record.txt_id,
-                        record_type: RecordType::Compensation,
+                        record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
                         offset: record.offset,
@@ -268,7 +268,7 @@ impl RecoveryEngine {
                     };
                     self.log_manager.append_record(&mut clr)?;
                 }
-                RecordType::Delete => {
+                WalRecordType::Delete => {
                     // Undo Delete: Re-insert the old tuple (before_image)
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
@@ -282,11 +282,11 @@ impl RecoveryEngine {
                         }
                     }
                     // Write CLR with the restored bytes
-                    let mut clr = LogRecord {
+                    let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
                         txt_id: record.txt_id,
-                        record_type: RecordType::Compensation,
+                        record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
                         offset: record.offset,
@@ -296,7 +296,7 @@ impl RecoveryEngine {
                     };
                     self.log_manager.append_record(&mut clr)?;
                 }
-                RecordType::Update => {
+                WalRecordType::Update => {
                     // Undo Update: Delete the updated tuple (after_image) and restore before_image
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
@@ -320,11 +320,11 @@ impl RecoveryEngine {
                         }
                     }
                     // Write CLR
-                    let mut clr = LogRecord {
+                    let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
                         txt_id: record.txt_id,
-                        record_type: RecordType::Compensation,
+                        record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
                         offset: record.offset,
@@ -334,7 +334,7 @@ impl RecoveryEngine {
                     };
                     self.log_manager.append_record(&mut clr)?;
                 }
-                RecordType::Compensation => {
+                WalRecordType::Compensation => {
                     // CLR records are NEVER undone — just follow prev_lsn!
                 }
                 _ => {}
@@ -343,11 +343,11 @@ impl RecoveryEngine {
             // Follow the backward prev_lsn chain:
             if record.prev_lsn == 0 {
                 // We reached the transaction's BEGIN record - write ABORT record!
-                let mut abort_record = LogRecord {
+                let mut abort_record = WalRecord {
                     lsn: 0,
                     prev_lsn: 0,
                     txt_id: max_txn_id,
-                    record_type: RecordType::Abort,
+                    record_type: WalRecordType::Abort,
                     file_id: 0,
                     page_id: 0,
                     offset: 0,

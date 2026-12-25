@@ -2,7 +2,7 @@ use crate::storage::{StorageError, integrity::checksum::crc32c};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum RecordType {
+pub enum WalRecordType {
     Insert = 0,
     Delete = 1,
     Update = 2,
@@ -14,19 +14,19 @@ pub enum RecordType {
     Compensation = 8, // CLR for undo
 }
 
-impl TryFrom<u8> for RecordType {
+impl TryFrom<u8> for WalRecordType {
     type Error = ();
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
-            0 => Ok(RecordType::Insert),
-            1 => Ok(RecordType::Delete),
-            2 => Ok(RecordType::Update),
-            3 => Ok(RecordType::Begin),
-            4 => Ok(RecordType::Commit),
-            5 => Ok(RecordType::Abort),
-            6 => Ok(RecordType::CheckpointBegin),
-            7 => Ok(RecordType::CheckpointEnd),
-            8 => Ok(RecordType::Compensation),
+            0 => Ok(WalRecordType::Insert),
+            1 => Ok(WalRecordType::Delete),
+            2 => Ok(WalRecordType::Update),
+            3 => Ok(WalRecordType::Begin),
+            4 => Ok(WalRecordType::Commit),
+            5 => Ok(WalRecordType::Abort),
+            6 => Ok(WalRecordType::CheckpointBegin),
+            7 => Ok(WalRecordType::CheckpointEnd),
+            8 => Ok(WalRecordType::Compensation),
             _ => Err(()),
         }
     }
@@ -34,11 +34,11 @@ impl TryFrom<u8> for RecordType {
 
 /// Represents a single physiological WAL record.
 #[derive(Debug, Clone)]
-pub struct LogRecord {
+pub struct WalRecord {
     pub lsn: u64,
     pub prev_lsn: u64,
     pub txt_id: u64,
-    pub record_type: RecordType,
+    pub record_type: WalRecordType,
 
     // These are only strictly necessary for physiological operations (Insert, Update, Delete)
     pub file_id: u32,
@@ -52,7 +52,7 @@ pub struct LogRecord {
     // it doesn't strictly need to be a field in the memory representation.
 }
 
-impl LogRecord {
+impl WalRecord {
     /// Computes the total byte size of this record when serialized to disk.
     pub fn size(&self) -> usize {
         8 + 8 + 8 + 1 + // lsn, prev_lsn, txn_id, record_type
@@ -131,9 +131,9 @@ impl LogRecord {
         let prev_lsn = read_u64();
         let txt_id = read_u64();
 
-        // Read RecordType
+        // Read WalRecordType
         let record_type =
-            RecordType::try_from(bytes[cursor]).map_err(|_| StorageError::InvalidRecordType)?;
+            WalRecordType::try_from(bytes[cursor]).map_err(|_| StorageError::InvalidRecordType)?;
         cursor += 1;
 
         let file_id = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
@@ -155,7 +155,7 @@ impl LogRecord {
         let after_image = bytes[cursor..cursor + after_len].to_vec();
         // cursor += after_len; // cursor is at the end now (except for CRC which we already stripped)
 
-        Ok(LogRecord {
+        Ok(WalRecord {
             lsn,
             prev_lsn,
             txt_id,

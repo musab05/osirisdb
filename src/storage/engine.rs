@@ -1,6 +1,6 @@
 use crate::storage::{
-    BufferPool, CheckpointManager, FileRegistry, LogManager, RecoveryEngine, RelationFile,
-    StorageConfig, error::StorageError,
+    BufferPool, CheckpointManager, FileRegistry, RecoveryManager, RelationFile, StorageConfig,
+    WalManager, error::StorageError,
 };
 use std::{
     fs::{remove_file, write},
@@ -63,7 +63,7 @@ pub struct StorageEngine {
     /// `None` when the engine is opened without durability
     /// (e.g. in lightweight test). When present, dirty pages
     /// are logged here before being flushed to their data files.
-    log_manager: Option<Arc<LogManager>>,
+    log_manager: Option<Arc<WalManager>>,
 
     /// Optional checkpoint manager.
     ///
@@ -84,7 +84,7 @@ impl StorageEngine {
     fn build(
         data_dir: PathBuf,
         config: Option<StorageConfig>,
-        log_manager: Option<Arc<LogManager>>,
+        log_manager: Option<Arc<WalManager>>,
     ) -> Result<Self, StorageError> {
         let conf_path = data_dir.join("osirisdb.conf");
         let config = match config {
@@ -124,10 +124,10 @@ impl StorageEngine {
         Self::build(data_dir, None, None)
     }
 
-    /// Creates a Storage instance with an attached global LogManager for WAL durability.
+    /// Creates a Storage instance with an attached global WalManager for WAL durability.
     pub fn with_log_manager(
         data_dir: impl Into<PathBuf>,
-        log_manager: Arc<LogManager>,
+        log_manager: Arc<WalManager>,
     ) -> Result<Self, StorageError> {
         let data_dir = data_dir.into();
         if !data_dir.exists() {
@@ -150,11 +150,11 @@ impl StorageEngine {
         Self::build(data_dir, Some(config), None)
     }
 
-    /// Creates a Storage instance with explicit StorageConfig and LogManager.
+    /// Creates a Storage instance with explicit StorageConfig and WalManager.
     pub fn with_config_and_log_manager(
         data_dir: impl Into<PathBuf>,
         config: StorageConfig,
-        log_manager: Arc<LogManager>,
+        log_manager: Arc<WalManager>,
     ) -> Result<Self, StorageError> {
         let data_dir = data_dir.into();
         if !data_dir.exists() {
@@ -240,7 +240,7 @@ impl StorageEngine {
         Arc::clone(&self.file_registry)
     }
 
-    pub fn log_manager(&self) -> Option<Arc<LogManager>> {
+    pub fn log_manager(&self) -> Option<Arc<WalManager>> {
         self.log_manager.as_ref().map(Arc::clone)
     }
 
@@ -299,7 +299,7 @@ impl StorageEngine {
         // Unclean shutdown crash run ARIES recovery if WAL log exist
         if let Some(ref lm) = self.log_manager {
             if log_path.exists() {
-                let recovery_engien = RecoveryEngine::new(
+                let recovery_engien = RecoveryManager::new(
                     log_path,
                     meta_path,
                     Arc::clone(&self.file_registry),

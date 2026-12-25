@@ -22,8 +22,8 @@ use osirisdb::{
     common::{Interner, symbol::Symbol},
     executor::{ExecutionError, ExecutionResult, Executor},
     storage::{
-        BufferPool, FileRegistry, LogManager, RecordId, StorageEngine, TableHeap,
-        TransactionManager, TupleHeader, TupleInfoMask, is_tuple_visible,
+        BufferPool, FileRegistry, RecordId, StorageEngine, TableHeap, TransactionManager,
+        TupleHeader, TupleInfoMask, WalManager, is_tuple_visible,
         transaction::lock::{lock_mode::RowLockMode, lock_resource::LockResource},
     },
 };
@@ -99,7 +99,7 @@ fn test_for_update_blocks_concurrent_update() {
     fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
-    let lm = Arc::new(LogManager::new(&log_path).unwrap());
+    let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -228,7 +228,7 @@ fn test_for_update_nowait_fails_immediately() {
     ];
 
     let log_path = dir.join("wal.log");
-    let lm = Arc::new(LogManager::new(&log_path).unwrap());
+    let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -357,7 +357,7 @@ fn test_for_update_skip_locked_bypasses_locked_rows() {
     ];
 
     let log_path = dir.join("wal.log");
-    let lm = Arc::new(LogManager::new(&log_path).unwrap());
+    let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
@@ -465,7 +465,7 @@ fn test_xmax_is_lock_only_preserves_visibility() {
     fs::create_dir_all(storage.schema_path("shop_db", "public")).unwrap();
 
     let log_path = dir.join("wal.log");
-    let lm = Arc::new(LogManager::new(&log_path).unwrap());
+    let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
     let tm = Arc::new(TransactionManager::new(
