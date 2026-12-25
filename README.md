@@ -92,18 +92,22 @@ The exact supported expression and statement behavior is evolving. For the curre
 At a high level, SQL moves through the frontend and execution layers before reaching catalog and storage services:
 
 ```mermaid
+
 flowchart TD
-    A["SQL text"] --> B["Lexer"]
+    A["SQL Text"] --> B["Lexer"]
     B --> C["Parser"]
     C --> D["AST"]
     D --> E["Binder"]
-    E --> F["Bound statements"]
+    E --> F["Bound Statements"]
     F --> G["Executor"]
-    G <--> H["Catalog"]
-    G <--> I["StorageEngine"]
-    I --> J["Buffer pool"]
-    J <--> K["Relation files / pages"]
-    I <--> L["WAL and recovery components"]
+
+    G --> H["Catalog"]
+    G --> I["Storage Engine"]
+
+    I --> J["Buffer Pool"]
+    J --> K["Relation Files and Pages"]
+    I --> L["WAL and Recovery"]
+
 ```
 
 The repository does not currently contain a complete logical-planner, cost-based optimizer, or physical-plan pipeline. Those should be treated as future work rather than existing functionality.
