@@ -10,7 +10,7 @@ fn create_dummy_record() -> WalRecord {
     WalRecord {
         lsn: 0,
         prev_lsn: 0,
-        txt_id: 1,
+        txn_id: 1,
         record_type: WalRecordType::Insert,
         file_id: 1,
         page_id: 1,

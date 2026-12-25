@@ -77,6 +77,15 @@ pub enum StorageError {
 
     /// A file cannot be unregistered because some of its pages are pinned.
     FileStillPinned { file_id: u32, pinned_pages: usize },
+
+    /// A WAL record field length exceeds the maximum representable size.
+    WalFieldLengthExceeded { field: &'static str, length: usize },
+
+    /// A WAL log record contains invalid or inconsistent data.
+    CorruptRecord,
+
+    /// Unexpected end of data while reading a WAL record.
+    UnexpectedEof,
 }
 
 impl StorageError {
@@ -174,6 +183,21 @@ impl std::fmt::Display for StorageError {
                     "cannot unregister file {}: {} page(s) are still pinned",
                     file_id, pinned_pages
                 )
+            }
+            StorageError::WalFieldLengthExceeded { field, length } => {
+                write!(
+                    f,
+                    "WAL serialization error: field '{}' length ({}) exceeds the maximum supported size ({})",
+                    field,
+                    length,
+                    u32::MAX
+                )
+            }
+            StorageError::CorruptRecord => {
+                write!(f, "corrupted WAL record")
+            }
+            StorageError::UnexpectedEof => {
+                write!(f, "unexpected end of file while reading WAL record")
             }
         }
     }

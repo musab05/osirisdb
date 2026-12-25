@@ -141,14 +141,14 @@ impl TableHeap {
             // WAL Logging: if log_manager is enabled log the insert and update page_lsn
             if let Some(lm) = log_manager {
                 // Pulling txn_id and prev_lsn from the transaction or suing defaults
-                let (txt_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
+                let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
                     Some(pair) => pair,
                     None => (0, 0),
                 };
                 let mut record = WalRecord {
                     lsn: 0,
                     prev_lsn,
-                    txt_id,
+                    txn_id,
                     record_type: WalRecordType::Insert,
                     file_id: self.file_id,
                     page_id,
@@ -187,14 +187,14 @@ impl TableHeap {
         if let Some(slot_id) = inserted {
             // WAL logging for new page
             if let Some(lm) = log_manager {
-                let (txt_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
+                let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
                     Some(pair) => pair,
                     None => (0, 0),
                 };
                 let mut record = WalRecord {
                     lsn: 0,
                     prev_lsn,
-                    txt_id,
+                    txn_id,
                     record_type: WalRecordType::Insert,
                     file_id: self.file_id,
                     page_id: new_page_id,
@@ -340,7 +340,7 @@ impl TableHeap {
 
         // WAL logging for delete page
         if let Some(lm) = log_manager {
-            let (txt_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
+            let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
                 Some(pair) => pair,
                 None => (0, 0),
             };
@@ -348,7 +348,7 @@ impl TableHeap {
             let mut record = WalRecord {
                 lsn: 0,
                 prev_lsn,
-                txt_id,
+                txn_id,
                 record_type: WalRecordType::Delete,
                 file_id: self.file_id,
                 page_id: rid.page_id,
@@ -416,7 +416,7 @@ impl TableHeap {
         page.insert_tuple(&bytes);
 
         if let Some(lm) = log_manager {
-            let (txt_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
+            let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
                 Some(pair) => pair,
                 None => (0, 0),
             };
@@ -424,7 +424,7 @@ impl TableHeap {
             let mut record = WalRecord {
                 lsn: 0,
                 prev_lsn,
-                txt_id,
+                txn_id,
                 record_type: WalRecordType::Update,
                 file_id: self.file_id,
                 page_id: rid.page_id,
