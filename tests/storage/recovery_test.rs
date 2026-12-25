@@ -342,12 +342,12 @@ fn test_recovery_undo_uncommitted_loser_transaction() {
     assert!(
         records
             .iter()
-            .any(|r| r.record_type == WalRecordType::Compensation && r.txt_id == txn2.txn_id)
+            .any(|r| r.record_type == WalRecordType::Compensation && r.txn_id == txn2.txn_id)
     );
     assert!(
         records
             .iter()
-            .any(|r| r.record_type == WalRecordType::Abort && r.txt_id == txn2.txn_id)
+            .any(|r| r.record_type == WalRecordType::Abort && r.txn_id == txn2.txn_id)
     );
 
     let _ = std::fs::remove_dir_all(&dir);

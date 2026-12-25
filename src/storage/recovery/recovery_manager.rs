@@ -94,15 +94,15 @@ impl RecoveryManager {
             match record.record_type {
                 WalRecordType::Begin => {
                     // Transaction statrted Add to ATT: txn_id -> record.lsn
-                    att.insert(record.txt_id, record.lsn);
+                    att.insert(record.txn_id, record.lsn);
                 }
                 WalRecordType::Commit | WalRecordType::Abort => {
                     // Transaction finished Remove from ATT
-                    att.remove(&record.txt_id);
+                    att.remove(&record.txn_id);
                 }
                 WalRecordType::Insert | WalRecordType::Update | WalRecordType::Delete => {
                     // Update ATT: transaction's latest LSN is this record
-                    att.insert(record.txt_id, record.lsn);
+                    att.insert(record.txn_id, record.lsn);
 
                     // Update DPT: If this page isn't in DPT yet, set rec_lsn to this record's LSN
                     let page_key = (record.file_id, record.page_id);
@@ -110,7 +110,7 @@ impl RecoveryManager {
                 }
                 WalRecordType::Compensation => {
                     // CLR record: update txn's last_lsn
-                    att.insert(record.txt_id, record.lsn);
+                    att.insert(record.txn_id, record.lsn);
                 }
                 WalRecordType::CheckpointEnd => {
                     // Load snapshot of active transactions and dirty pages from after_image!
@@ -257,7 +257,7 @@ impl RecoveryManager {
                     let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
-                        txt_id: record.txt_id,
+                        txn_id: record.txn_id,
                         record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
@@ -285,7 +285,7 @@ impl RecoveryManager {
                     let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
-                        txt_id: record.txt_id,
+                        txn_id: record.txn_id,
                         record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
@@ -323,7 +323,7 @@ impl RecoveryManager {
                     let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
-                        txt_id: record.txt_id,
+                        txn_id: record.txn_id,
                         record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
@@ -346,7 +346,7 @@ impl RecoveryManager {
                 let mut abort_record = WalRecord {
                     lsn: 0,
                     prev_lsn: 0,
-                    txt_id: max_txn_id,
+                    txn_id: max_txn_id,
                     record_type: WalRecordType::Abort,
                     file_id: 0,
                     page_id: 0,

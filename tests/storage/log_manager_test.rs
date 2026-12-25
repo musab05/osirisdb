@@ -10,7 +10,7 @@ fn create_dummy_record() -> WalRecord {
     WalRecord {
         lsn: 0,
         prev_lsn: 0,
-        txt_id: 1,
+        txn_id: 1,
         record_type: WalRecordType::Insert,
         file_id: 1,
         page_id: 1,
@@ -95,7 +95,7 @@ fn test_log_manager_concurrent_appenders() {
         handles.push(thread::spawn(move || {
             for i in 0..records_per_thread {
                 let mut record = create_dummy_record();
-                record.txt_id = (thread_idx * 1000 + i) as u64;
+                record.txn_id = (thread_idx * 1000 + i) as u64;
                 let lsn = mgr.append_record(&mut record).unwrap();
                 lsns_ref.lock().unwrap().push(lsn.0);
             }

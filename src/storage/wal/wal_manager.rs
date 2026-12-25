@@ -106,7 +106,7 @@ impl WalManager {
         record.lsn = assigned_lsn;
 
         // Serialize the record
-        let bytes = record.serialize();
+        let bytes = record.serialize()?;
 
         // Append to active buffer under brief lock
         let should_flush = {
@@ -256,7 +256,7 @@ impl WalManager {
 
         let mut new_bytes = Vec::new();
         for record in &kept {
-            new_bytes.extend_from_slice(&record.serialize());
+            new_bytes.extend_from_slice(&record.serialize()?);
         }
 
         {

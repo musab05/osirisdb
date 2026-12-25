@@ -69,7 +69,7 @@ impl TransactionManager {
         let mut record = WalRecord {
             lsn: 0,      // WalManager is going to assign the real lsn
             prev_lsn: 0, // First record in this transaction chain -> no predecessor
-            txt_id: txn_id,
+            txn_id: txn_id,
             record_type: WalRecordType::Begin,
             file_id: 0, // N/A for lifecycle records
             page_id: 0,
@@ -101,7 +101,7 @@ impl TransactionManager {
         let mut record = WalRecord {
             lsn: 0,
             prev_lsn: txn.last_lsn, // Backward chain link
-            txt_id: txn.txn_id,
+            txn_id: txn.txn_id,
             record_type: WalRecordType::Commit,
             file_id: 0,
             page_id: 0,
@@ -179,7 +179,7 @@ impl TransactionManager {
                     let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
-                        txt_id: txn.txn_id,
+                        txn_id: txn.txn_id,
                         record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
@@ -221,7 +221,7 @@ impl TransactionManager {
                     let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
-                        txt_id: txn.txn_id,
+                        txn_id: txn.txn_id,
                         record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
@@ -264,7 +264,7 @@ impl TransactionManager {
                     let mut clr = WalRecord {
                         lsn: 0,
                         prev_lsn: record.prev_lsn,
-                        txt_id: txn.txn_id,
+                        txn_id: txn.txn_id,
                         record_type: WalRecordType::Compensation,
                         file_id: record.file_id,
                         page_id: record.page_id,
@@ -290,7 +290,7 @@ impl TransactionManager {
         let mut record = WalRecord {
             lsn: 0,
             prev_lsn: txn.last_lsn,
-            txt_id: txn.txn_id,
+            txn_id: txn.txn_id,
             record_type: WalRecordType::Abort,
             file_id: 0,
             page_id: 0,

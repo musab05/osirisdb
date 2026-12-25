@@ -1,4 +1,4 @@
-use crate::storage::{StorageError, integrity::checksum::crc32c};
+use crate::storage::{StorageError, integrity::checksum::crc32c, page::raw_page::PAGE_SIZE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -37,7 +37,7 @@ impl TryFrom<u8> for WalRecordType {
 pub struct WalRecord {
     pub lsn: u64,
     pub prev_lsn: u64,
-    pub txt_id: u64,
+    pub txn_id: u64,
     pub record_type: WalRecordType,
 
     // These are only strictly necessary for physiological operations (Insert, Update, Delete)
@@ -62,14 +62,14 @@ impl WalRecord {
         4 // crc32c
     }
 
-    pub fn serialize(&self) -> Vec<u8> {
+    pub fn serialize(&self) -> Result<Vec<u8>, StorageError> {
         // Create a buffer with enough capacity based on the size method
         let mut buffer = Vec::with_capacity(self.size());
 
         // 1. Write the fixed sized 64 bit integers (8 bytes each)
         buffer.extend_from_slice(&self.lsn.to_le_bytes());
         buffer.extend_from_slice(&self.prev_lsn.to_le_bytes());
-        buffer.extend_from_slice(&self.txt_id.to_le_bytes());
+        buffer.extend_from_slice(&self.txn_id.to_le_bytes());
 
         // 2. Write the Recordtype enum as a single type
         buffer.push(self.record_type as u8);
@@ -81,11 +81,21 @@ impl WalRecord {
         buffer.extend_from_slice(&self.length.to_le_bytes());
 
         // 4. write the rest of the length data
-        let before_len = self.before_image.len() as u32;
+        let before_len = u32::try_from(self.before_image.len()).map_err(|_| {
+            StorageError::WalFieldLengthExceeded {
+                field: "before_len",
+                length: self.before_image.len(),
+            }
+        })?;
         buffer.extend_from_slice(&before_len.to_le_bytes());
         buffer.extend_from_slice(&self.before_image);
 
-        let after_len = self.after_image.len() as u32;
+        let after_len = u32::try_from(self.after_image.len()).map_err(|_| {
+            StorageError::WalFieldLengthExceeded {
+                field: "after_len",
+                length: self.after_image.len(),
+            }
+        })?;
         buffer.extend_from_slice(&after_len.to_le_bytes());
         buffer.extend_from_slice(&self.after_image);
 
@@ -94,7 +104,7 @@ impl WalRecord {
 
         buffer.extend_from_slice(&checksum.to_le_bytes());
 
-        buffer
+        Ok(buffer)
     }
     pub fn deserialize(bytes: &[u8]) -> Result<Self, StorageError> {
         // We need at least the fixed fields + 4 byte CRC to even try parsing
@@ -109,7 +119,11 @@ impl WalRecord {
         let data_bytes = &bytes[0..data_len];
         let crc_bytes = &bytes[data_len..];
 
-        let expected_checksum = u32::from_le_bytes(crc_bytes.try_into().unwrap());
+        let expected_checksum = u32::from_le_bytes(
+            crc_bytes
+                .try_into()
+                .map_err(|_| StorageError::CorruptRecord)?,
+        );
 
         let checksum = crc32c(data_bytes);
 
@@ -118,47 +132,87 @@ impl WalRecord {
         }
 
         // 2. Start reading fields using a cursor/offset tracking where we are
-        let mut cursor = 0;
+        fn take<'a>(
+            data: &'a [u8],
+            cursor: &mut usize,
+            n: usize,
+        ) -> Result<&'a [u8], StorageError> {
+            let end = cursor.checked_add(n).ok_or(StorageError::CorruptRecord)?;
+            if end > data.len() {
+                return Err(StorageError::UnexpectedEof);
+            }
+            let slice = &data[*cursor..end];
+            *cursor = end;
+            Ok(slice)
+        }
 
-        // Helper closer to read fixed size chunks
-        let mut read_u64 = || {
-            let val = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
-            cursor += 8;
-            val
-        };
+        fn read_u64(data: &[u8], cursor: &mut usize) -> Result<u64, StorageError> {
+            let b: [u8; 8] = take(data, cursor, 8)?
+                .try_into()
+                .map_err(|_| StorageError::CorruptRecord)?;
+            Ok(u64::from_le_bytes(b))
+        }
 
-        let lsn = read_u64();
-        let prev_lsn = read_u64();
-        let txt_id = read_u64();
+        fn read_u32(data: &[u8], cursor: &mut usize) -> Result<u32, StorageError> {
+            let b: [u8; 4] = take(data, cursor, 4)?
+                .try_into()
+                .map_err(|_| StorageError::CorruptRecord)?;
+            Ok(u32::from_le_bytes(b))
+        }
+
+        fn read_u16(data: &[u8], cursor: &mut usize) -> Result<u16, StorageError> {
+            let b: [u8; 2] = take(data, cursor, 2)?
+                .try_into()
+                .map_err(|_| StorageError::CorruptRecord)?;
+            Ok(u16::from_le_bytes(b))
+        }
+
+        let mut cursor: usize = 0;
+
+        let lsn = read_u64(data_bytes, &mut cursor)?;
+        let prev_lsn = read_u64(data_bytes, &mut cursor)?;
+        let txn_id = read_u64(data_bytes, &mut cursor)?;
 
         // Read WalRecordType
-        let record_type =
-            WalRecordType::try_from(bytes[cursor]).map_err(|_| StorageError::InvalidRecordType)?;
-        cursor += 1;
+        let record_type = WalRecordType::try_from(take(data_bytes, &mut cursor, 1)?[0])
+            .map_err(|_| StorageError::InvalidRecordType)?;
 
-        let file_id = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
-        cursor += 4;
-        let page_id = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
-        cursor += 4;
-        let offset = u16::from_le_bytes(bytes[cursor..cursor + 2].try_into().unwrap());
-        cursor += 2;
-        let length = u16::from_le_bytes(bytes[cursor..cursor + 2].try_into().unwrap());
-        cursor += 2;
+        let file_id = read_u32(data_bytes, &mut cursor)?;
+        let page_id = read_u32(data_bytes, &mut cursor)?;
+        let offset = read_u16(data_bytes, &mut cursor)?;
+        let length = read_u16(data_bytes, &mut cursor)?;
 
         // 3. Read variable length vectors
-        let before_len = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
-        cursor += 4;
-        let before_image = bytes[cursor..cursor + before_len].to_vec();
-        cursor += before_len;
-        let after_len = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
-        cursor += 4;
-        let after_image = bytes[cursor..cursor + after_len].to_vec();
+        // Physiological tuple images (and even full-page images) cannot exceed PAGE_SIZE.
+        const MAX_IMAGE_LEN: usize = PAGE_SIZE;
+
+        let before_len = read_u32(data_bytes, &mut cursor)? as usize;
+        if before_len > MAX_IMAGE_LEN {
+            return Err(StorageError::WalFieldLengthExceeded {
+                field: "before_len",
+                length: before_len,
+            });
+        }
+        let before_image = take(data_bytes, &mut cursor, before_len)?.to_vec();
+
+        let after_len = read_u32(data_bytes, &mut cursor)? as usize;
+        if after_len > MAX_IMAGE_LEN {
+            return Err(StorageError::WalFieldLengthExceeded {
+                field: "after_len",
+                length: after_len,
+            });
+        }
+        let after_image = take(data_bytes, &mut cursor, after_len)?.to_vec();
         // cursor += after_len; // cursor is at the end now (except for CRC which we already stripped)
+
+        if cursor != data_bytes.len() {
+            return Err(StorageError::CorruptRecord);
+        }
 
         Ok(WalRecord {
             lsn,
             prev_lsn,
-            txt_id,
+            txn_id,
             record_type,
             file_id,
             page_id,

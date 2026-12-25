@@ -201,13 +201,13 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     assert_eq!(records[0].record_type, WalRecordType::Begin);
     assert_eq!(records[0].lsn, begin_lsn);
     assert_eq!(records[0].prev_lsn, 0);
-    assert_eq!(records[0].txt_id, txn_id);
+    assert_eq!(records[0].txn_id, txn_id);
 
     // Record 1: INSERT #1
     assert_eq!(records[1].record_type, WalRecordType::Insert);
     assert_eq!(records[1].lsn, insert1_lsn);
     assert_eq!(records[1].prev_lsn, begin_lsn);
-    assert_eq!(records[1].txt_id, txn_id);
+    assert_eq!(records[1].txn_id, txn_id);
     assert_eq!(records[1].page_id, p1);
     assert_eq!(records[1].offset, s1);
 
@@ -215,7 +215,7 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     assert_eq!(records[2].record_type, WalRecordType::Insert);
     assert_eq!(records[2].lsn, insert2_lsn);
     assert_eq!(records[2].prev_lsn, insert1_lsn);
-    assert_eq!(records[2].txt_id, txn_id);
+    assert_eq!(records[2].txn_id, txn_id);
     assert_eq!(records[2].page_id, p2);
     assert_eq!(records[2].offset, s2);
 
@@ -223,7 +223,7 @@ fn test_transaction_prev_lsn_chain_begin_insert_commit() {
     assert_eq!(records[3].record_type, WalRecordType::Commit);
     assert_eq!(records[3].lsn, commit_lsn);
     assert_eq!(records[3].prev_lsn, insert2_lsn);
-    assert_eq!(records[3].txt_id, txn_id);
+    assert_eq!(records[3].txn_id, txn_id);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -298,7 +298,7 @@ fn test_transaction_abort_records_abort_and_removes_from_att() {
     assert_eq!(records[2].record_type, WalRecordType::Abort);
     assert_eq!(records[2].lsn, abort_lsn);
     assert_eq!(records[2].prev_lsn, insert_lsn);
-    assert_eq!(records[2].txt_id, txn_id);
+    assert_eq!(records[2].txn_id, txn_id);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -439,7 +439,7 @@ fn test_table_heap_delete_tuple_wal_record_and_chaining() {
     assert_eq!(records[1].record_type, WalRecordType::Insert);
     assert_eq!(records[1].lsn, insert_lsn);
     assert_eq!(records[1].prev_lsn, begin_lsn);
-    assert_eq!(records[1].txt_id, txn_id);
+    assert_eq!(records[1].txn_id, txn_id);
     assert_eq!(records[1].page_id, page_id);
     assert_eq!(records[1].offset, slot_id);
 
@@ -447,7 +447,7 @@ fn test_table_heap_delete_tuple_wal_record_and_chaining() {
     assert_eq!(records[2].record_type, WalRecordType::Delete);
     assert_eq!(records[2].lsn, delete_lsn);
     assert_eq!(records[2].prev_lsn, insert_lsn);
-    assert_eq!(records[2].txt_id, txn_id);
+    assert_eq!(records[2].txn_id, txn_id);
     assert_eq!(records[2].page_id, page_id);
     assert_eq!(records[2].offset, slot_id);
     assert!(!records[2].before_image.is_empty());
@@ -457,7 +457,7 @@ fn test_table_heap_delete_tuple_wal_record_and_chaining() {
     assert_eq!(records[3].record_type, WalRecordType::Commit);
     assert_eq!(records[3].lsn, commit_lsn);
     assert_eq!(records[3].prev_lsn, delete_lsn);
-    assert_eq!(records[3].txt_id, txn_id);
+    assert_eq!(records[3].txn_id, txn_id);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -559,7 +559,7 @@ fn test_table_heap_update_tuple_wal_record_and_chaining() {
     assert_eq!(records[2].record_type, WalRecordType::Update);
     assert_eq!(records[2].lsn, update_lsn);
     assert_eq!(records[2].prev_lsn, insert_lsn);
-    assert_eq!(records[2].txt_id, txn_id);
+    assert_eq!(records[2].txn_id, txn_id);
     assert_eq!(records[2].page_id, page_id);
     assert_eq!(records[2].offset, slot_id);
     assert!(!records[2].before_image.is_empty());
