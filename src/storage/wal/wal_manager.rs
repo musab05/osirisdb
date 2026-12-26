@@ -68,17 +68,34 @@ impl WalManager {
             .map_err(|e| StorageError::io(log_path.as_ref(), e))?;
 
         let capacity = wal_buffers.max(1024);
+
+        let existing_bytes =
+            fs::read(log_path.as_ref()).map_err(|e| StorageError::io(log_path.as_ref(), e))?;
+
+        let max_lsn = if existing_bytes.is_empty() {
+            0
+        } else {
+            WalRecord::scan_records(&existing_bytes, true)?
+                .into_iter()
+                .map(|r| r.lsn)
+                .max()
+                .unwrap_or(0)
+        };
+
         let inner = Arc::new(WalManagerInner {
             file: Mutex::new(file),
             buffers: Mutex::new(WalDoubleBuffer {
                 active: Vec::with_capacity(capacity),
                 flush: Vec::with_capacity(capacity),
+                active_max_lsn: 0,
+                flushed_max_lsn: 0,
             }),
             buffer_capacity: capacity,
-            next_lsn: AtomicU64::new(1),
-            flushed_state: (Mutex::new(0), Condvar::new()),
+            next_lsn: AtomicU64::new(max_lsn + 1),
+            flushed_state: (Mutex::new(max_lsn), Condvar::new()),
             is_running: AtomicBool::new(true),
             log_path: log_path.as_ref().to_path_buf(),
+            last_flush_error: Mutex::new(None),
         });
 
         let inner_clone = Arc::clone(&inner);
@@ -101,18 +118,17 @@ impl WalManager {
     ///
     /// Returns [`StorageError`] if an automatic buffer flush fails.
     pub fn append_record(&self, record: &mut WalRecord) -> Result<Lsn, StorageError> {
-        // Atomically get and increment the LSN
-        let assigned_lsn = self.inner.next_lsn.fetch_add(1, Ordering::SeqCst);
-        record.lsn = assigned_lsn;
+        let should_flush: bool;
 
-        // Serialize the record
-        let bytes = record.serialize()?;
-
-        // Append to active buffer under brief lock
-        let should_flush = {
+        let assigned_lsn = {
             let mut bufs = self.inner.buffers.lock().unwrap();
+            let lsn = self.inner.next_lsn.fetch_add(1, Ordering::SeqCst);
+            record.lsn = lsn;
+            let bytes = record.serialize()?;
             bufs.active.extend_from_slice(&bytes);
-            bufs.active.len() >= self.inner.buffer_capacity
+            bufs.active_max_lsn = bufs.active_max_lsn.max(lsn);
+            should_flush = bufs.active.len() >= self.inner.buffer_capacity;
+            lsn
         };
 
         // If active buffer capacity is exceeded, trigger flush
@@ -137,7 +153,7 @@ impl WalManager {
     /// Internal helper that drains the in-memory buffer, syncs to disk, and notifies waiting threads.
     fn flush_internal(inner: &WalManagerInner) -> Result<(), StorageError> {
         // 1. Swap active <-> flush under lock
-        {
+        let batch_max_lsn = {
             let mut bufs = inner.buffers.lock().unwrap();
             if bufs.active.is_empty() && bufs.flush.is_empty() {
                 return Ok(());
@@ -145,35 +161,52 @@ impl WalManager {
             if bufs.flush.is_empty() {
                 bufs.swap();
             }
-        }
+            bufs.flushed_max_lsn
+        };
 
         // Buffer lock is RELEASED here — writers can append to `active` immediately!
-        // 2. Compute the highest LSN covered by this batch
-        let current_next = inner.next_lsn.load(Ordering::SeqCst);
-        let current_flushing_lsn = current_next.saturating_sub(1);
-
-        // 3. Write `flush` buffer to disk and fsync
-        let mut file_gaurd = inner.file.lock().unwrap();
-        {
-            let mut bufs = inner.buffers.lock().unwrap();
-            if !bufs.flush.is_empty() {
-                file_gaurd
-                    .write_all(&bufs.flush)
-                    .map_err(|e| StorageError::io("log_file", e))?;
-                bufs.flush.clear();
+        // 2. Write `flush` buffer to disk and fsync
+        let write_and_sync = || -> Result<(), StorageError> {
+            let mut file_gaurd = inner.file.lock().unwrap();
+            {
+                let mut bufs = inner.buffers.lock().unwrap();
+                if !bufs.flush.is_empty() {
+                    file_gaurd
+                        .write_all(&bufs.flush)
+                        .map_err(|e| StorageError::io("log_file", e))?;
+                    bufs.flush.clear();
+                    bufs.flushed_max_lsn = 0;
+                }
             }
+            file_gaurd
+                .sync_data()
+                .map_err(|e| StorageError::io("log_file", e))?;
+            Ok(())
+        };
+
+        if let Err(e) = write_and_sync() {
+            *inner.last_flush_error.lock().unwrap() = Some(e.clone());
+            // Acquire flushed_state briefly before notify_all() to avoid missed wakeups.
+            let (lock, cvar) = &inner.flushed_state;
+            let _gaurd = lock.lock().unwrap();
+            cvar.notify_all();
+            return Err(e);
         }
 
-        file_gaurd
-            .sync_data()
-            .map_err(|e| StorageError::io("log_file", e))?;
-        drop(file_gaurd);
-
-        // 4. Update flushed_lsn and wake up all waiting transactions (Group Commit)
+        // Clear any previous transient error on a successful flush (optional).
+        *inner.last_flush_error.lock().unwrap() = None;
         let (lock, cvar) = &inner.flushed_state;
         let mut flushed_lsn = lock.lock().unwrap();
-        *flushed_lsn = current_flushing_lsn;
+        *flushed_lsn = (*flushed_lsn).max(batch_max_lsn);
         cvar.notify_all();
+
+        // drop(file_gaurd);
+
+        // // 4. Update flushed_lsn and wake up all waiting transactions (Group Commit)
+        // let (lock, cvar) = &inner.flushed_state;
+        // let mut flushed_lsn = lock.lock().unwrap();
+        // *flushed_lsn = (*flushed_lsn).max(batch_max_lsn);
+        // cvar.notify_all();
 
         Ok(())
     }
@@ -197,6 +230,9 @@ impl WalManager {
 
         // Loop until the background flusher advances flushed_lsn >= target_lsn
         while *flushed_lsn < target_lsn {
+            if let Some(err) = self.inner.last_flush_error.lock().unwrap().clone() {
+                return Err(err);
+            }
             flushed_lsn = cvar.wait(flushed_lsn).unwrap();
         }
 
@@ -213,46 +249,33 @@ impl WalManager {
         let _ = Self::flush_internal(&inner);
     }
 
+    /// Reclaims WAL disk space by discarding all records with `lsn < min_lsn`.
+    ///
+    /// Flushes any pending buffered records first, then scans the on-disk WAL
+    /// file, keeps only records with `lsn >= min_lsn`, rewrites and syncs the
+    /// file under the file lock, and swaps in a fresh append-mode handle for
+    /// subsequent writes.
+    ///
+    /// Typically called after a checkpoint once older records are no longer
+    /// needed for crash recovery.
+    ///
+    /// # Errors
+    ///
+    /// - [`StorageError::Io`] if flushing, reading, rewriting, syncing, or
+    ///   reopening the WAL file fails.
+    /// - Propagates any [`WalRecord::deserialize`] or [`WalRecord::serialize`]
+    ///   error (e.g., [`StorageError::ChecksumMismatch`],
+    ///   [`StorageError::CorruptRecord`], or [`StorageError::WalFieldLengthExceeded`]).
     pub fn truncate_before(&self, min_lsn: u64) -> Result<(), StorageError> {
         self.flush()?;
 
         let wal_bytes = fs::read(&self.inner.log_path)
             .map_err(|e| StorageError::io(&self.inner.log_path, e))?;
 
-        let mut kept = Vec::new();
-        let mut cursor = 0;
-
-        while cursor + 45 <= wal_bytes.len() {
-            // Parse before_image length (at byte offset 37)
-            let before_len =
-                u32::from_le_bytes(wal_bytes[cursor + 37..cursor + 41].try_into().unwrap())
-                    as usize;
-            if cursor + 45 + before_len > wal_bytes.len() {
-                break;
-            }
-
-            // Parse after_image length
-            let after_len = u32::from_le_bytes(
-                wal_bytes[cursor + 41 + before_len..cursor + 45 + before_len]
-                    .try_into()
-                    .unwrap(),
-            ) as usize;
-
-            let record_size = 49 + before_len + after_len;
-
-            if cursor + record_size > wal_bytes.len() {
-                break;
-            }
-
-            let rec_slice = &wal_bytes[cursor..cursor + record_size];
-            let record = WalRecord::deserialize(rec_slice)?;
-
-            if record.lsn >= min_lsn {
-                kept.push(record);
-            }
-
-            cursor += record_size;
-        }
+        let kept: Vec<WalRecord> = WalRecord::scan_records(&wal_bytes, false)?
+            .into_iter()
+            .filter(|r| r.lsn >= min_lsn)
+            .collect();
 
         let mut new_bytes = Vec::new();
         for record in &kept {
@@ -290,8 +313,30 @@ impl WalManager {
         Ok(())
     }
 
+    /// Returns the path to the backing WAL file.
     pub fn log_path(&self) -> &Path {
         &self.inner.log_path
+    }
+
+    /// Gracefully stops the background flusher thread and flushes any remaining
+    /// buffered WAL records to disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::WalError`] if the flusher thread panicked, or
+    /// propagates any I/O error from the final flush.
+    pub fn shutdown(&mut self) -> Result<(), StorageError> {
+        self.inner.is_running.store(false, Ordering::Release);
+        if let Some(handle) = self.flusher_handle.take() {
+            handle.join().map_err(|_| {
+                StorageError::WalError("WAL flusher thread panicked during shutdown".to_string())
+            })?;
+        }
+        Self::flush_internal(&self.inner)?;
+        if let Some(err) = self.inner.last_flush_error.lock().unwrap().clone() {
+            return Err(err);
+        }
+        Ok(())
     }
 }
 

@@ -13,12 +13,18 @@ use std::{
     },
 };
 
+use crate::storage::StorageError;
+
 /// Ping-pong double buffer for non-blocking concurrent WAL appending.
 pub struct WalDoubleBuffer {
     /// Active buffer that worker threads append into.
     pub active: Vec<u8>,
     /// Flush buffer currently being drained to disk by the flusher thread.
     pub flush: Vec<u8>,
+    /// Highest LSN currently present in `active` (`0` when empty).
+    pub active_max_lsn: u64,
+    /// Highest LSN currently present in `flush` (`0` when empty).
+    pub flushed_max_lsn: u64,
 }
 
 /// Internal state shared between [`WalManager`] and the background flusher thread.
@@ -47,10 +53,15 @@ pub struct WalManagerInner {
 
     /// Path for wal file
     pub log_path: PathBuf,
+
+    /// Last error encountered by `flush_internal`, if any.
+    pub last_flush_error: Mutex<Option<StorageError>>,
 }
 
 impl WalDoubleBuffer {
+    /// Swaps the `active` and `flush` buffers along with their tracked max LSNs.
     pub fn swap(&mut self) {
         std::mem::swap(&mut self.active, &mut self.flush);
+        std::mem::swap(&mut self.active_max_lsn, &mut self.flushed_max_lsn);
     }
 }

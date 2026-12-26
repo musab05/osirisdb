@@ -222,4 +222,55 @@ impl WalRecord {
             after_image,
         })
     }
+
+    /// Returns the total byte length of the serialized `WalRecord` at the start
+    /// of `slice` or `None` if `slice` does not contain a complete framed record
+    pub fn framed_len(slice: &[u8]) -> Option<usize> {
+        // Minimum record size: 45 bytes of fixed fields/length + 4 bytes CRC32C = 49,
+        // and we need at least 45 bytes just to read both `before_len` and `after_len`
+        if slice.len() < 45 {
+            return None;
+        }
+
+        let before_len = u32::from_le_bytes(slice[37..41].try_into().ok()?) as usize;
+        let after_len_off = 41usize.checked_add(before_len)?;
+        let after_len_end = after_len_off.checked_add(4)?;
+        if after_len_end > slice.len() {
+            return None;
+        }
+
+        let after_len =
+            u32::from_le_bytes(slice[after_len_off..after_len_end].try_into().ok()?) as usize;
+        let total = 49usize.checked_add(before_len)?.checked_add(after_len)?;
+        if total > slice.len() {
+            return None;
+        }
+
+        Some(total)
+    }
+
+    /// Scans `wal_bytes` from the start, deserializing complete valid records.
+    /// Stops at an incomplete trailing frame. If `stop_on_corrupt` is `true`,
+    /// stops on the first corrupt record (useful at startup recovery); otherwise
+    /// returns the deserialization error.
+    pub fn scan_records(
+        wal_bytes: &[u8],
+        stop_on_corrupt: bool,
+    ) -> Result<Vec<WalRecord>, StorageError> {
+        let mut records = Vec::new();
+        let mut cursor = 0;
+
+        while let Some(len) = Self::framed_len(&wal_bytes[cursor..]) {
+            match Self::deserialize(&wal_bytes[cursor..cursor + len]) {
+                Ok(rec) => {
+                    records.push(rec);
+                    cursor += len;
+                }
+                Err(_) if stop_on_corrupt => break,
+                Err(e) => return Err(e),
+            }
+        }
+
+        Ok(records)
+    }
 }
