@@ -36,18 +36,18 @@ impl BPlusTreeIndex {
         let (root_page_id, free_head) = {
             let mut bp = buffer_pool.lock().unwrap_or_else(|err| err.into_inner());
             if bp.num_pages(file_id)? == 0 {
-                let (_, frame_id) = bp.new_page(file_id)?;
-                let raw = bp.get_page_mut(frame_id);
+                let (_, mut guard) = bp.new_page_guard(file_id)?;
+                let raw = guard.page_mut()?;
                 raw.as_bytes_mut()[0..4].copy_from_slice(&NIL.to_le_bytes());
                 raw.as_bytes_mut()[4..8].copy_from_slice(&NIL.to_le_bytes());
-                bp.unpin_page(frame_id, true);
+                guard.release()?;
                 (None, NIL)
             } else {
                 let frame_id = bp.pin_page(file_id, META_PAGE_ID)?;
-                let raw = bp.get_page(frame_id);
+                let raw = bp.get_page(frame_id)?;
                 let root = u32::from_le_bytes(raw.as_bytes()[0..4].try_into().unwrap());
                 let free = u32::from_le_bytes(raw.as_bytes()[4..8].try_into().unwrap());
-                bp.unpin_page(frame_id, false);
+                bp.unpin_page(frame_id, false)?;
                 (if root == NIL { None } else { Some(root) }, free)
             }
         };
@@ -99,11 +99,11 @@ impl BPlusTreeIndex {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let frame_id = bp.pin_page(self.file_id, META_PAGE_ID)?;
-        let raw = bp.get_page_mut(frame_id);
+        let raw = bp.get_page_mut(frame_id)?;
         let root = self.root_page_id.unwrap_or(NIL);
         raw.as_bytes_mut()[0..4].copy_from_slice(&root.to_le_bytes());
         raw.as_bytes_mut()[4..8].copy_from_slice(&self.free_head.to_le_bytes());
-        bp.unpin_page(frame_id, true);
+        bp.unpin_page(frame_id, true)?;
         Ok(())
     }
 
@@ -120,7 +120,7 @@ impl BPlusTreeIndex {
                 .unwrap_or_else(|err| err.into_inner());
             let frame_id = bp.pin_page(self.file_id, current_page_id)?;
 
-            let raw_page = bp.get_page(frame_id);
+            let raw_page = bp.get_page(frame_id)?;
             let index_page = IndexPage::from_page_ref(raw_page);
 
             match index_page.binary_search_key(key, |raw_key_slice| raw_key_slice) {
@@ -128,17 +128,17 @@ impl BPlusTreeIndex {
                     if index_page.is_leaf() {
                         let val_bytes = index_page.get_value(slot).unwrap();
                         let record_id = RecordId::from_bytes(val_bytes)?;
-                        bp.unpin_page(frame_id, false);
+                        bp.unpin_page(frame_id, false)?;
                         return Ok(Some(record_id));
                     } else {
                         let val_bytes = index_page.get_value(slot).unwrap();
                         current_page_id = u32::from_le_bytes(val_bytes.try_into().unwrap());
-                        bp.unpin_page(frame_id, false);
+                        bp.unpin_page(frame_id, false)?;
                     }
                 }
                 Err(slot) => {
                     if index_page.is_leaf() {
-                        bp.unpin_page(frame_id, false);
+                        bp.unpin_page(frame_id, false)?;
                         return Ok(None);
                     } else {
                         if slot == 0 {
@@ -148,7 +148,7 @@ impl BPlusTreeIndex {
                             current_page_id = u32::from_le_bytes(val_bytes.try_into().unwrap())
                         }
                     }
-                    bp.unpin_page(frame_id, false);
+                    bp.unpin_page(frame_id, false)?;
                 }
             }
         }
@@ -165,11 +165,11 @@ impl BPlusTreeIndex {
                     .buffer_pool
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
-                let raw_page = bp.get_page_mut(frame_id);
+                let raw_page = bp.get_page_mut(frame_id)?;
                 let mut index_page = IndexPage::from_page_mut(raw_page);
                 index_page.init(true, 0);
                 index_page.insert_at(0, key, &val_bytes);
-                bp.unpin_page(frame_id, true);
+                bp.unpin_page(frame_id, true)?;
             }
             self.root_page_id = Some(new_page_id);
             self.persist_meta()?;
@@ -188,11 +188,11 @@ impl BPlusTreeIndex {
                     .buffer_pool
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
-                let raw_page = bp.get_page_mut(frame_id);
+                let raw_page = bp.get_page_mut(frame_id)?;
                 let mut new_root = IndexPage::from_page_mut(raw_page);
                 new_root.init(false, root_id);
                 new_root.insert_at(0, &promoted_key, &right_child_page_id.to_le_bytes());
-                bp.unpin_page(frame_id, true);
+                bp.unpin_page(frame_id, true)?;
             }
             self.root_page_id = Some(new_root_id);
             self.persist_meta()?;
@@ -215,15 +215,15 @@ impl BPlusTreeIndex {
             .unwrap_or_else(|err| err.into_inner());
         let frame_id = bp.pin_page(file_id, current_page_id)?;
 
-        let is_leaf = IndexPage::from_page_ref(bp.get_page(frame_id)).is_leaf();
+        let is_leaf = IndexPage::from_page_ref(bp.get_page(frame_id)?).is_leaf();
 
         if is_leaf {
-            let mut index_page = IndexPage::from_page_mut(bp.get_page_mut(frame_id));
+            let mut index_page = IndexPage::from_page_mut(bp.get_page_mut(frame_id)?);
 
             let slot_idx = match index_page.binary_search_key(key, |b| b) {
                 Ok(idx) => {
                     if self.is_unique_constraint {
-                        bp.unpin_page(frame_id, false);
+                        bp.unpin_page(frame_id, false)?;
                         return Err(StorageError::DuplicateKey);
                     }
                     idx
@@ -232,7 +232,7 @@ impl BPlusTreeIndex {
             };
 
             if index_page.insert_at(slot_idx, key, value) {
-                bp.unpin_page(frame_id, true);
+                bp.unpin_page(frame_id, true)?;
                 return Ok(None);
             }
 
@@ -240,7 +240,7 @@ impl BPlusTreeIndex {
             // page via the locked helper (self.alloc_page() would deadlock).
             let (right_page_id, right_frame_id) =
                 Self::alloc_page_locked(&mut self.free_head, &mut bp, file_id)?;
-            let (raw_left, raw_right) = bp.get_two_pages_mut(frame_id, right_frame_id);
+            let (raw_left, raw_right) = bp.get_two_pages_mut(frame_id, right_frame_id)?;
 
             let mut left_page = IndexPage::from_page_mut(raw_left);
             let mut right_page = IndexPage::from_page_mut(raw_right);
@@ -257,8 +257,8 @@ impl BPlusTreeIndex {
                 right_page.insert_at(r_slot, key, value);
             }
 
-            bp.unpin_page(frame_id, true);
-            bp.unpin_page(right_frame_id, true);
+            bp.unpin_page(frame_id, true)?;
+            bp.unpin_page(right_frame_id, true)?;
             drop(bp);
             self.persist_meta()?; // free_head may have moved
 
@@ -267,7 +267,7 @@ impl BPlusTreeIndex {
 
         // ── Internal routing ──
         let child_page_id = {
-            let index_page = IndexPage::from_page_ref(bp.get_page(frame_id));
+            let index_page = IndexPage::from_page_ref(bp.get_page(frame_id)?);
             match index_page.binary_search_key(key, |b| b) {
                 Ok(idx) => {
                     u32::from_le_bytes(index_page.get_value(idx).unwrap().try_into().unwrap())
@@ -279,7 +279,7 @@ impl BPlusTreeIndex {
             }
         };
 
-        bp.unpin_page(frame_id, false);
+        bp.unpin_page(frame_id, false)?;
         drop(bp); // release lock before recursing
 
         if let Some((promoted_key, right_child_id)) =
@@ -290,7 +290,7 @@ impl BPlusTreeIndex {
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
             let frame_id = bp.pin_page(file_id, current_page_id)?;
-            let mut index_page = IndexPage::from_page_mut(bp.get_page_mut(frame_id));
+            let mut index_page = IndexPage::from_page_mut(bp.get_page_mut(frame_id)?);
 
             let target_slot = match index_page.binary_search_key(&promoted_key[..], |b| b) {
                 Ok(idx) | Err(idx) => idx,
@@ -298,7 +298,7 @@ impl BPlusTreeIndex {
 
             let right_bytes = right_child_id.to_le_bytes();
             if index_page.insert_at(target_slot, &promoted_key, &right_bytes) {
-                bp.unpin_page(frame_id, true);
+                bp.unpin_page(frame_id, true)?;
                 return Ok(None);
             }
 
@@ -306,8 +306,8 @@ impl BPlusTreeIndex {
             let (right_internal_id, right_frame_id) =
                 Self::alloc_page_locked(&mut self.free_head, &mut bp, file_id)?;
             let (raw_left, raw_right) = unsafe {
-                let left_ptr = bp.get_page_mut(frame_id) as *mut _;
-                let right_ptr = bp.get_page_mut(right_frame_id) as *mut _;
+                let left_ptr = bp.get_page_mut(frame_id)? as *mut _;
+                let right_ptr = bp.get_page_mut(right_frame_id)? as *mut _;
                 (&mut *left_ptr, &mut *right_ptr)
             };
 
@@ -325,8 +325,8 @@ impl BPlusTreeIndex {
                 right_internal.insert_at(r_slot, &promoted_key, &right_bytes);
             }
 
-            bp.unpin_page(frame_id, true);
-            bp.unpin_page(right_frame_id, true);
+            bp.unpin_page(frame_id, true)?;
+            bp.unpin_page(right_frame_id, true)?;
             drop(bp);
             self.persist_meta()?;
 
@@ -347,14 +347,14 @@ impl BPlusTreeIndex {
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
                 let frame_id = bp.pin_page(self.file_id, root)?;
-                let page = IndexPage::from_page_ref(bp.get_page(frame_id));
+                let page = IndexPage::from_page_ref(bp.get_page(frame_id)?);
                 let collapse = !page.is_leaf() && page.key_count() == 0;
                 let new_root = if collapse {
                     Some(page.next_page_id())
                 } else {
                     None
                 };
-                bp.unpin_page(frame_id, false);
+                bp.unpin_page(frame_id, false)?;
                 (collapse, new_root)
             };
             if collapse {
@@ -385,10 +385,10 @@ impl BPlusTreeIndex {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let frame_id = bp.pin_page(file_id, page_id)?;
-        let is_leaf = IndexPage::from_page_ref(bp.get_page(frame_id)).is_leaf();
+        let is_leaf = IndexPage::from_page_ref(bp.get_page(frame_id)?).is_leaf();
 
         if is_leaf {
-            let mut page = IndexPage::from_page_mut(bp.get_page_mut(frame_id));
+            let mut page = IndexPage::from_page_mut(bp.get_page_mut(frame_id)?);
             let found = match page.binary_search_key(key, |b| b) {
                 Ok(slot) => {
                     page.remove_at(slot);
@@ -397,12 +397,12 @@ impl BPlusTreeIndex {
                 Err(_) => false,
             };
             let underflow = page.key_count() < MIN_KEYS;
-            bp.unpin_page(frame_id, found);
+            bp.unpin_page(frame_id, found)?;
             return Ok((found, underflow));
         }
 
         let child_id = {
-            let page = IndexPage::from_page_ref(bp.get_page(frame_id));
+            let page = IndexPage::from_page_ref(bp.get_page(frame_id)?);
             match page.binary_search_key(key, |b| b) {
                 Ok(idx) => u32::from_le_bytes(page.get_value(idx).unwrap().try_into().unwrap()),
                 Err(idx) if idx == 0 => page.next_page_id(),
@@ -411,7 +411,7 @@ impl BPlusTreeIndex {
                 }
             }
         };
-        bp.unpin_page(frame_id, false);
+        bp.unpin_page(frame_id, false)?;
         drop(bp);
 
         let (found, child_underflow) = self.delete_recursive(child_id, key)?;
@@ -425,8 +425,8 @@ impl BPlusTreeIndex {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let frame_id = bp.pin_page(file_id, page_id)?;
-        let underflow = IndexPage::from_page_ref(bp.get_page(frame_id)).key_count() < MIN_KEYS;
-        bp.unpin_page(frame_id, false);
+        let underflow = IndexPage::from_page_ref(bp.get_page(frame_id)?).key_count() < MIN_KEYS;
+        bp.unpin_page(frame_id, false)?;
 
         Ok((found, underflow))
     }
@@ -442,7 +442,7 @@ impl BPlusTreeIndex {
         let parent_frame = bp.pin_page(file_id, parent_id)?;
 
         let (left_sib, right_sib, child_slot) = {
-            let parent = IndexPage::from_page_ref(bp.get_page(parent_frame));
+            let parent = IndexPage::from_page_ref(bp.get_page(parent_frame)?);
             let mut left = None;
             let mut right = None;
             let mut slot_of_child = None;
@@ -475,17 +475,17 @@ impl BPlusTreeIndex {
             }
             (left, right, slot_of_child)
         };
-        bp.unpin_page(parent_frame, false);
+        bp.unpin_page(parent_frame, false)?;
 
         // Try borrowing from the right sibling first.
         if let Some(right_id) = right_sib {
             let child_frame = bp.pin_page(file_id, child_id)?;
             let right_frame = bp.pin_page(file_id, right_id)?;
             let right_has_extra =
-                IndexPage::from_page_ref(bp.get_page(right_frame)).key_count() > MIN_KEYS;
+                IndexPage::from_page_ref(bp.get_page(right_frame)?).key_count() > MIN_KEYS;
 
             if right_has_extra {
-                let (raw_c, raw_r) = bp.get_two_pages_mut(child_frame, right_frame);
+                let (raw_c, raw_r) = bp.get_two_pages_mut(child_frame, right_frame)?;
                 let mut child = IndexPage::from_page_mut(raw_c);
                 let mut rsib = IndexPage::from_page_mut(raw_r);
 
@@ -494,15 +494,15 @@ impl BPlusTreeIndex {
                 child.insert_at(child.key_count(), &k, &v);
                 rsib.remove_at(0);
 
-                bp.unpin_page(child_frame, true);
-                bp.unpin_page(right_frame, true);
+                bp.unpin_page(child_frame, true)?;
+                bp.unpin_page(right_frame, true)?;
                 return Ok(());
             }
 
             // No spare keys — merge child + right into child, free right.
             let (raw_c, raw_r) = unsafe {
-                let c = bp.get_page_mut(child_frame) as *mut _;
-                let r = bp.get_page_mut(right_frame) as *mut _;
+                let c = bp.get_page_mut(child_frame)? as *mut _;
+                let r = bp.get_page_mut(right_frame)? as *mut _;
                 (&mut *c, &mut *r)
             };
             let mut child = IndexPage::from_page_mut(raw_c);
@@ -515,17 +515,17 @@ impl BPlusTreeIndex {
             if child.is_leaf() {
                 child.set_next_page_id(rsib.next_page_id());
             }
-            bp.unpin_page(child_frame, true);
-            bp.unpin_page(right_frame, false);
+            bp.unpin_page(child_frame, true)?;
+            bp.unpin_page(right_frame, false)?;
 
             let parent_frame = bp.pin_page(file_id, parent_id)?;
-            let mut parent = IndexPage::from_page_mut(bp.get_page_mut(parent_frame));
+            let mut parent = IndexPage::from_page_mut(bp.get_page_mut(parent_frame)?);
             if let Some(slot) = child_slot {
                 parent.remove_at(slot);
             }
-            bp.unpin_page(parent_frame, true);
+            bp.unpin_page(parent_frame, true)?;
 
-            Self::free_page_locked(&mut self.free_head, &mut bp, right_id, file_id);
+            Self::free_page_locked(&mut self.free_head, &mut bp, right_id, file_id)?;
             drop(bp);
             self.persist_meta()?;
             return Ok(());
@@ -536,12 +536,12 @@ impl BPlusTreeIndex {
             let child_frame = bp.pin_page(file_id, child_id)?;
             let left_frame = bp.pin_page(file_id, left_id)?;
             let left_has_extra =
-                IndexPage::from_page_ref(bp.get_page(left_frame)).key_count() > MIN_KEYS;
+                IndexPage::from_page_ref(bp.get_page(left_frame)?).key_count() > MIN_KEYS;
 
             if left_has_extra {
                 let (raw_c, raw_l) = unsafe {
-                    let c = bp.get_page_mut(child_frame) as *mut _;
-                    let l = bp.get_page_mut(left_frame) as *mut _;
+                    let c = bp.get_page_mut(child_frame)? as *mut _;
+                    let l = bp.get_page_mut(left_frame)? as *mut _;
                     (&mut *c, &mut *l)
                 };
                 let mut child = IndexPage::from_page_mut(raw_c);
@@ -553,15 +553,15 @@ impl BPlusTreeIndex {
                 lsib.remove_at(last);
                 child.insert_at(0, &k, &v);
 
-                bp.unpin_page(child_frame, true);
-                bp.unpin_page(left_frame, true);
+                bp.unpin_page(child_frame, true)?;
+                bp.unpin_page(left_frame, true)?;
                 return Ok(());
             }
 
             // No spare keys — merge left + child into left, free child.
             let (raw_l, raw_c) = unsafe {
-                let l = bp.get_page_mut(left_frame) as *mut _;
-                let c = bp.get_page_mut(child_frame) as *mut _;
+                let l = bp.get_page_mut(left_frame)? as *mut _;
+                let c = bp.get_page_mut(child_frame)? as *mut _;
                 (&mut *l, &mut *c)
             };
             let mut lsib = IndexPage::from_page_mut(raw_l);
@@ -574,18 +574,18 @@ impl BPlusTreeIndex {
             if lsib.is_leaf() {
                 lsib.set_next_page_id(child.next_page_id());
             }
-            bp.unpin_page(left_frame, true);
-            bp.unpin_page(child_frame, false);
+            bp.unpin_page(left_frame, true)?;
+            bp.unpin_page(child_frame, false)?;
 
             let parent_frame = bp.pin_page(file_id, parent_id)?;
-            let mut parent = IndexPage::from_page_mut(bp.get_page_mut(parent_frame));
+            let mut parent = IndexPage::from_page_mut(bp.get_page_mut(parent_frame)?);
             if let Some(slot) = child_slot {
                 let remove_slot = if slot == 0 { 0 } else { slot - 1 };
                 parent.remove_at(remove_slot);
             }
-            bp.unpin_page(parent_frame, true);
+            bp.unpin_page(parent_frame, true)?;
 
-            Self::free_page_locked(&mut self.free_head, &mut bp, child_id, file_id);
+            Self::free_page_locked(&mut self.free_head, &mut bp, child_id, file_id)?;
             drop(bp);
             self.persist_meta()?;
         }
@@ -613,7 +613,7 @@ impl BPlusTreeIndex {
             .buffer_pool
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        Self::free_page_locked(&mut self.free_head, &mut bp, page_id, file_id);
+        Self::free_page_locked(&mut self.free_head, &mut bp, page_id, file_id)?;
         drop(bp);
         self.persist_meta()
     }
@@ -630,19 +630,25 @@ impl BPlusTreeIndex {
         if *free_head != NIL {
             let page_id = *free_head;
             let frame_id = bp.pin_page(file_id, page_id)?;
-            let next_free = IndexPage::from_page_ref(bp.get_page(frame_id)).read_next_free();
+            let next_free = IndexPage::from_page_ref(bp.get_page(frame_id)?).read_next_free();
             *free_head = next_free;
             return Ok((page_id, frame_id));
         }
         bp.new_page(file_id)
     }
 
-    fn free_page_locked(free_head: &mut u32, bp: &mut BufferPool, page_id: u32, file_id: u32) {
+    fn free_page_locked(
+        free_head: &mut u32,
+        bp: &mut BufferPool,
+        page_id: u32,
+        file_id: u32,
+    ) -> Result<(), StorageError> {
         if let Ok(frame_id) = bp.pin_page(file_id, page_id) {
-            let mut page = IndexPage::from_page_mut(bp.get_page_mut(frame_id));
+            let mut page = IndexPage::from_page_mut(bp.get_page_mut(frame_id)?);
             page.write_next_free(*free_head);
-            bp.unpin_page(frame_id, true);
+            bp.unpin_page(frame_id, true)?;
             *free_head = page_id;
         }
+        Ok(())
     }
 }

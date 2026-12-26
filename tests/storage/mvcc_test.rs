@@ -487,8 +487,13 @@ fn test_mvcc_table_heap_end_to_end_visibility() {
 
     // Verify row 1 (txn1)
     let frame1 = bp_lock.pin_page(th.file_id(), pid1).unwrap();
-    let raw_bytes1 = bp_lock.get_page(frame1).get_tuple(sid1).unwrap().to_vec();
-    bp_lock.unpin_page(frame1, false);
+    let raw_bytes1 = bp_lock
+        .get_page(frame1)
+        .unwrap()
+        .get_tuple(sid1)
+        .unwrap()
+        .to_vec();
+    bp_lock.unpin_page(frame1, false).unwrap();
 
     let mut header1 = TupleHeader::from_bytes(&raw_bytes1[..28]).unwrap();
     assert_eq!(header1.xmin, 1);
@@ -505,8 +510,13 @@ fn test_mvcc_table_heap_end_to_end_visibility() {
 
     // Verify row 2 (txn2)
     let frame2 = bp_lock.pin_page(th.file_id(), pid2).unwrap();
-    let raw_bytes2 = bp_lock.get_page(frame2).get_tuple(sid2).unwrap().to_vec();
-    bp_lock.unpin_page(frame2, false);
+    let raw_bytes2 = bp_lock
+        .get_page(frame2)
+        .unwrap()
+        .get_tuple(sid2)
+        .unwrap()
+        .to_vec();
+    bp_lock.unpin_page(frame2, false).unwrap();
 
     let mut header2 = TupleHeader::from_bytes(&raw_bytes2[..28]).unwrap();
     assert_eq!(header2.xmin, 2);

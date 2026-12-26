@@ -502,10 +502,11 @@ fn test_xmax_is_lock_only_preserves_visibility() {
     let frame_id = bp_lock.pin_page(th.file_id(), rid.page_id).unwrap();
     let raw_bytes = bp_lock
         .get_page(frame_id)
+        .unwrap()
         .get_tuple(rid.slot_id)
         .unwrap()
         .to_vec();
-    bp_lock.unpin_page(frame_id, false);
+    bp_lock.unpin_page(frame_id, false).unwrap();
 
     let mut header = TupleHeader::from_bytes(&raw_bytes[..28]).unwrap();
     assert_eq!(

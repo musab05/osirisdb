@@ -86,6 +86,18 @@ pub enum StorageError {
 
     /// Unexpected end of data while reading a WAL record.
     UnexpectedEof,
+
+    /// A buffer pool frame index was out of bounds.
+    InvalidFrameId { frame_id: usize, capacity: usize },
+
+    /// A buffer pool frame was accessed while empty (not pinned).
+    EmptyFrame(usize),
+
+    /// An unpin was attempted on a frame whose pin count is already zero.
+    FrameNotPinned(usize),
+
+    /// Two distinct frame IDs were required, but the same frame ID was passed twice.
+    AliasedFrames(usize),
 }
 
 impl StorageError {
@@ -198,6 +210,34 @@ impl std::fmt::Display for StorageError {
             }
             StorageError::UnexpectedEof => {
                 write!(f, "unexpected end of file while reading WAL record")
+            }
+            StorageError::InvalidFrameId { frame_id, capacity } => {
+                write!(
+                    f,
+                    "invalid buffer pool frame ID {} (capacity is {})",
+                    frame_id, capacity
+                )
+            }
+            StorageError::EmptyFrame(frame_id) => {
+                write!(
+                    f,
+                    "buffer pool frame {} is empty (page not pinned)",
+                    frame_id
+                )
+            }
+            StorageError::FrameNotPinned(frame_id) => {
+                write!(
+                    f,
+                    "buffer pool frame {} is not pinned (pin_count is already 0)",
+                    frame_id
+                )
+            }
+            StorageError::AliasedFrames(frame_id) => {
+                write!(
+                    f,
+                    "cannot mutably borrow the same buffer pool frame {} twice",
+                    frame_id
+                )
             }
         }
     }

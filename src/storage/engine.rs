@@ -94,11 +94,15 @@ impl StorageEngine {
         let frames = config.buffer_pool_frames();
         let file_registry =
             FileRegistry::open_or_create(&data_dir).map_err(|e| StorageError::io(&data_dir, e))?;
+        let buffer_pool = match log_manager {
+            Some(ref lm) => BufferPool::with_wal(frames, Arc::clone(lm)),
+            None => BufferPool::new(frames),
+        };
         Ok(Self {
             data_dir,
             config,
             file_registry: Arc::new(file_registry),
-            buffer_pool: Arc::new(Mutex::new(BufferPool::new(frames))),
+            buffer_pool: Arc::new(Mutex::new(buffer_pool)),
             log_manager,
             checkpoint_manager: None,
         })

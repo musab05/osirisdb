@@ -174,7 +174,7 @@ impl TransactionManager {
                         Err(e) => return Err(e),
                     };
 
-                    bp.get_page_mut(frame_id).delete_tuple(record.offset);
+                    bp.get_page_mut(frame_id)?.delete_tuple(record.offset);
 
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -191,8 +191,8 @@ impl TransactionManager {
                     let clr_lsn = self.log_manager.append_record(&mut clr)?;
                     txn.last_lsn = clr_lsn.0;
 
-                    bp.get_page_mut(frame_id).set_page_lsn(clr_lsn.0);
-                    bp.unpin_page(frame_id, true);
+                    bp.get_page_mut(frame_id)?.set_page_lsn(clr_lsn.0);
+                    bp.unpin_page(frame_id, true)?;
                 }
                 WalRecordType::Delete => {
                     // Undo Delete: re-insert before_image into the buffer pool page
@@ -216,7 +216,8 @@ impl TransactionManager {
                         Err(e) => return Err(e),
                     };
 
-                    bp.get_page_mut(frame_id).insert_tuple(&record.before_image);
+                    bp.get_page_mut(frame_id)?
+                        .insert_tuple(&record.before_image);
 
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -233,8 +234,8 @@ impl TransactionManager {
                     let clr_lsn = self.log_manager.append_record(&mut clr)?;
                     txn.last_lsn = clr_lsn.0;
 
-                    bp.get_page_mut(frame_id).set_page_lsn(clr_lsn.0);
-                    bp.unpin_page(frame_id, true);
+                    bp.get_page_mut(frame_id)?.set_page_lsn(clr_lsn.0);
+                    bp.unpin_page(frame_id, true)?;
                 }
                 WalRecordType::Update => {
                     // Undo Update: delete updated tuple, re-insert before_image
@@ -258,8 +259,9 @@ impl TransactionManager {
                         Err(e) => return Err(e),
                     };
 
-                    bp.get_page_mut(frame_id).delete_tuple(record.offset);
-                    bp.get_page_mut(frame_id).insert_tuple(&record.before_image);
+                    bp.get_page_mut(frame_id)?.delete_tuple(record.offset);
+                    bp.get_page_mut(frame_id)?
+                        .insert_tuple(&record.before_image);
 
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -276,8 +278,8 @@ impl TransactionManager {
                     let clr_lsn = self.log_manager.append_record(&mut clr)?;
                     txn.last_lsn = clr_lsn.0;
 
-                    bp.get_page_mut(frame_id).set_page_lsn(clr_lsn.0);
-                    bp.unpin_page(frame_id, true);
+                    bp.get_page_mut(frame_id)?.set_page_lsn(clr_lsn.0);
+                    bp.unpin_page(frame_id, true)?;
                 }
                 WalRecordType::Compensation => {
                     // CLRs are never undone — follow prev_lsn to bypass already undone operations

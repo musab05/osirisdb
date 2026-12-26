@@ -2,12 +2,24 @@ use std::{
     collections::{HashMap, HashSet},
     format,
     fs::canonicalize,
+    sync::Arc,
     vec,
 };
 
 use crate::storage::{
-    disk::RelationFile, error::StorageError, page::HeapPage, wal::wal_manager::WalManager,
+    buffer::page_guard::PageGuard, disk::RelationFile, error::StorageError, page::HeapPage,
+    wal::wal_manager::WalManager,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameDurability {
+    /// In-memory page matches durable on-disk state.
+    Clean,
+    /// Modified in memory; `write_page` has not succeeded yet.
+    Dirty,
+    /// `write_page` succeeded, awaiting `RelationFile::sync()`.
+    WritePending,
+}
 
 /// A fixed-capacity in-memory cache of [`HeapPage`]s backed by one or more
 /// [`RelationFile`]s.
@@ -89,12 +101,8 @@ pub struct BufferPool {
     /// Incremented by `pin_page`, decremented by `unpin_page`.
     pin_count: Vec<u32>,
 
-    /// Whether the page in each frame has been modified since it was
-    /// loaded from disk.
-    ///
-    /// Set to `true` by `get_page_mut` and by `unpin_page(dirty: true)`.
-    /// Cleared to `false` after the page is written back to disk.
-    dirty_flag: Vec<bool>,
+    /// Durability state of each frame (`Clean`, `Dirty`, or `WritePending`).
+    frame_state: Vec<FrameDurability>,
 
     /// Reference bit per frame — set to `true` on every access
     /// ([`pin_page`](Self::pin_page) hit, [`new_page`](Self::new_page)).
@@ -110,6 +118,10 @@ pub struct BufferPool {
 
     /// Maximum number of frames this pool can hold simultaneously.
     capacity: usize,
+
+    /// Optional WAL manager used to enforce `page_lsn <= flushed_lsn`
+    /// before any dirty page is written to disk.
+    log_manager: Option<Arc<WalManager>>,
 }
 
 impl BufferPool {
@@ -125,16 +137,27 @@ impl BufferPool {
             page_table: HashMap::new(),
             frame_to_page: vec![None; capacity],
             pin_count: vec![0; capacity],
-            dirty_flag: vec![false; capacity],
+            frame_state: vec![FrameDurability::Clean; capacity],
             referenced: vec![false; capacity],
             clock_hand: 0,
             capacity,
+            log_manager: None,
         }
     }
 
-    // ─────────────────────────────────────────────────────────────────
-    // Public API
-    // ─────────────────────────────────────────────────────────────────
+    /// Creates an empty `BufferPool` with an attached [`WalManager`] for
+    /// enforcing the write-ahead logging rule on eviction and flushes.
+    pub fn with_wal(capacity: usize, log_manager: Arc<WalManager>) -> Self {
+        let mut pool = Self::new(capacity);
+        pool.log_manager = Some(log_manager);
+        pool
+    }
+
+    /// Attaches a [`WalManager`] to this buffer pool so dirty-page evictions
+    /// and flushes enforce `page_lsn <= flushed_lsn`.
+    pub fn set_log_manager(&mut self, log_manager: Arc<WalManager>) {
+        self.log_manager = Some(log_manager);
+    }
 
     /// Pins `(file_id, page_id)` into a frame and returns the frame index.
     ///
@@ -158,17 +181,14 @@ impl BufferPool {
     ///   verification.
     /// - [`StorageError::Io`] if the disk read or dirty-page write-back fails.
     pub fn pin_page(&mut self, file_id: u32, page_id: u32) -> Result<usize, StorageError> {
-        // ── Cache hit ────────────────────────────────────────────────
-        // The page is already in a frame — just bump its pin count and
-        // update the LRU timestamp; no disk access needed.
+        // Cache hit: reuse the existing frame and update reference/pin state.
         if let Some(&frame_id) = self.page_table.get(&(file_id, page_id)) {
             self.referenced[frame_id] = true;
             self.pin_count[frame_id] += 1;
             return Ok(frame_id);
         }
 
-        // ── Cache miss ───────────────────────────────────────────────
-        // Find a frame to load the page into.
+        // Cache miss: find or evict a frame, then load and verify the page.
         let frame_id = self.find_or_evict()?;
         let heap_file = self
             .relation_files
@@ -193,7 +213,7 @@ impl BufferPool {
         self.frame_to_page[frame_id] = Some((file_id, page_id));
         self.referenced[frame_id] = true;
         self.pin_count[frame_id] = 1;
-        self.dirty_flag[frame_id] = false;
+        self.frame_state[frame_id] = FrameDurability::Clean;
 
         Ok(frame_id)
     }
@@ -229,21 +249,26 @@ impl BufferPool {
         self.frame_to_page[frame_id] = Some((file_id, page_id));
         self.referenced[frame_id] = true;
         self.pin_count[frame_id] = 1;
-        self.dirty_flag[frame_id] = false;
+        self.frame_state[frame_id] = FrameDurability::Clean;
 
         Ok((page_id, frame_id))
     }
 
     /// Returns a shared reference to the page stored in `frame_id`.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `frame_id` is out of range or the frame is empty (i.e.
-    /// the caller forgot to pin the page first).
-    pub fn get_page(&self, frame_id: usize) -> &HeapPage {
-        self.frames[frame_id]
+    /// - [`StorageError::InvalidFrameId`] if `frame_id >= capacity`.
+    /// - [`StorageError::EmptyFrame`] if the frame is empty (page not pinned).
+    pub fn get_page(&self, frame_id: usize) -> Result<&HeapPage, StorageError> {
+        self.frames
+            .get(frame_id)
+            .ok_or(StorageError::InvalidFrameId {
+                frame_id,
+                capacity: self.capacity,
+            })?
             .as_ref()
-            .expect("frame is empty — did you forget to pin the page?")
+            .ok_or(StorageError::EmptyFrame(frame_id))
     }
 
     /// Returns a mutable reference to the page stored in `frame_id` and
@@ -253,15 +278,24 @@ impl BufferPool {
     /// before the frame is evicted, even if the caller forgets to pass
     /// `dirty: true` to [`Self::unpin_page`].
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `frame_id` is out of range or the frame is empty.
-    pub fn get_page_mut(&mut self, frame_id: usize) -> &mut HeapPage {
-        // Mark dirty immediately — the caller is about to modify the page.
-        self.dirty_flag[frame_id] = true;
-        self.frames[frame_id]
+    /// - [`StorageError::InvalidFrameId`] if `frame_id >= capacity`.
+    /// - [`StorageError::EmptyFrame`] if the frame is empty (page not pinned).
+    pub fn get_page_mut(&mut self, frame_id: usize) -> Result<&mut HeapPage, StorageError> {
+        let page = self
+            .frames
+            .get_mut(frame_id)
+            .ok_or(StorageError::InvalidFrameId {
+                frame_id,
+                capacity: self.capacity,
+            })?
             .as_mut()
-            .expect("frame is empty — did you forget to pin the page?")
+            .ok_or(StorageError::EmptyFrame(frame_id))?;
+
+        // Mark dirty only after confirming the frame is valid and non-empty.
+        self.frame_state[frame_id] = FrameDurability::Dirty;
+        Ok(page)
     }
 
     /// Decrements the pin count of `frame_id`.
@@ -272,94 +306,49 @@ impl BufferPool {
     /// here is only strictly necessary if the caller obtained a mutable
     /// reference by other means.)
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `frame_id` is out of range or the pin count is already 0
-    /// (double-unpin indicates a caller bug).
-    pub fn unpin_page(&mut self, frame_id: usize, dirty: bool) {
-        assert!(
-            self.pin_count[frame_id] > 0,
-            "unpin_page called on frame {} with pin_count == 0 (double unpin?)",
-            frame_id
-        );
-        self.pin_count[frame_id] -= 1;
-        if dirty {
-            self.dirty_flag[frame_id] = true;
+    /// - [`StorageError::InvalidFrameId`] if `frame_id >= capacity`.
+    /// - [`StorageError::FrameNotPinned`] if `pin_count` is already 0.
+    pub fn unpin_page(&mut self, frame_id: usize, dirty: bool) -> Result<(), StorageError> {
+        let pin = self
+            .pin_count
+            .get_mut(frame_id)
+            .ok_or(StorageError::InvalidFrameId {
+                frame_id,
+                capacity: self.capacity,
+            })?;
+
+        if *pin == 0 {
+            return Err(StorageError::FrameNotPinned(frame_id));
         }
+
+        *pin -= 1;
+        if dirty {
+            self.frame_state[frame_id] = FrameDurability::Dirty;
+        }
+
+        Ok(())
     }
 
-    /// Writes all dirty frames back to disk.
+    /// Writes all non-clean frames back to disk and syncs their backing files.
     ///
     /// Call this before shutting down, or at a checkpoint, to ensure no
     /// modified pages are lost. Does not evict or unpin any frames.
     ///
     /// # Errors
     ///
-    /// Returns [`StorageError::Io`] if any write fails. Remaining dirty
-    /// frames are still flushed even after an error (best-effort).
+    /// Returns the last [`StorageError`] encountered if any WAL flush, page
+    /// write, or file sync fails. Frames whose write or sync failed remain
+    /// `Dirty` or `WritePending` so a subsequent flush can retry them.
     pub fn flush_all(&mut self, log_manager: Option<&WalManager>) -> Result<(), StorageError> {
-        let mut last_err: Option<StorageError> = None;
-        let mut files_written: HashSet<u32> = HashSet::new();
-
-        for frame_id in 0..self.capacity {
-            if !self.dirty_flag[frame_id] {
-                continue;
-            }
-            let Some((file_id, page_id)) = self.frame_to_page[frame_id] else {
-                continue;
-            };
-
-            if let Some(page) = &self.frames[frame_id] {
-                if let Some(lm) = log_manager {
-                    if page.page_lsn() > lm.get_flushed_lsn() {
-                        if let Err(e) = lm.flush() {
-                            last_err = Some(e);
-                            continue;
-                        }
-                    }
-                }
-            }
-
-            let write_result = {
-                let page = self.frames[frame_id].as_mut().expect("frame not found");
-                page.compute_checksum();
-                match self.relation_files.get_mut(&file_id) {
-                    Some(heap_file) => heap_file.write_page(page_id, page),
-                    None => Err(StorageError::UnknownFile(file_id)),
-                }
-            };
-
-            match write_result {
-                Ok(_) => {
-                    self.dirty_flag[frame_id] = false;
-                    files_written.insert(file_id);
-                }
-                Err(e) => last_err = Some(e),
-            }
-        }
-
-        if last_err.is_none() {
-            for file_id in files_written {
-                if let Some(heap_file) = self.relation_files.get_mut(&file_id) {
-                    heap_file.sync()?;
-                }
-            }
-        }
-
-        match last_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        self.flush_matching(None, log_manager)
     }
 
     /// Returns the number of frames currently holding a cached page.
     pub fn cached_page_count(&self) -> usize {
         self.frames.iter().filter(|f| f.is_some()).count()
     }
-
-    // ─────────────────────────────────────────────────────────────────
-    // Internal helpers
-    // ─────────────────────────────────────────────────────────────────
 
     /// Finds a free frame or evicts an existing one to make room.
     ///
@@ -400,6 +389,16 @@ impl BufferPool {
         Err(StorageError::BufferPoolFull)
     }
 
+    /// Enforces the WAL rule (`page_lsn <= flushed_lsn`) before writing a dirty page.
+    fn enforce_wal(page: &HeapPage, log_manager: Option<&WalManager>) -> Result<(), StorageError> {
+        if let Some(lm) = log_manager {
+            if page.page_lsn() > lm.get_flushed_lsn() {
+                lm.flush()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Evicts the page currently in `frame_id`.
     ///
     /// If the frame is dirty the page is written back to disk first.
@@ -410,18 +409,35 @@ impl BufferPool {
     /// `pin_count[frame_id]` must be 0. This is enforced by
     /// [`Self::find_or_evict`] before calling here.
     fn evict(&mut self, frame_id: usize) -> Result<(), StorageError> {
-        let (file_id, page_id) = self.frame_to_page[frame_id].expect("frame not found");
+        if frame_id >= self.capacity {
+            return Err(StorageError::InvalidFrameId {
+                frame_id,
+                capacity: self.capacity,
+            });
+        }
 
-        if self.dirty_flag[frame_id] {
-            // Write the dirty page back to disk before discarding it.
+        let (file_id, page_id) = self
+            .frame_to_page
+            .get(frame_id)
+            .copied()
+            .flatten()
+            .ok_or(StorageError::EmptyFrame(frame_id))?;
+
+        if self.frame_state[frame_id] != FrameDurability::Clean {
             if let Some(page) = &mut self.frames[frame_id] {
+                Self::enforce_wal(page, self.log_manager.as_deref())?;
                 let heap_file = self
                     .relation_files
                     .get_mut(&file_id)
-                    .expect("file not registered");
+                    .ok_or(StorageError::UnknownFile(file_id))?;
 
-                page.compute_checksum();
-                heap_file.write_page(page_id, page)?;
+                if self.frame_state[frame_id] == FrameDurability::Dirty {
+                    page.compute_checksum();
+                    heap_file.write_page(page_id, page)?;
+                    self.frame_state[frame_id] = FrameDurability::WritePending;
+                }
+
+                heap_file.sync()?;
             }
         }
 
@@ -430,7 +446,7 @@ impl BufferPool {
 
         // Clear the frame.
         self.frames[frame_id] = None;
-        self.dirty_flag[frame_id] = false;
+        self.frame_state[frame_id] = FrameDurability::Clean;
         self.pin_count[frame_id] = 0;
         self.referenced[frame_id] = false;
         self.frame_to_page[frame_id] = None;
@@ -458,43 +474,48 @@ impl BufferPool {
     /// operations (e.g. B-tree node splits) where two pages must be
     /// modified atomically within a single critical section.
     ///
-    /// # Safety note
+    /// # Errors
     ///
-    /// Uses `unsafe` pointer arithmetic to work around Rust's
-    /// borrow-checker limitation on disjoint `Vec` element borrows.
-    /// Safety is guaranteed by the `assert!(frame_a != frame_b)` check.
-    ///
-    /// # Panics
-    ///
-    /// - Panics if `frame_a == frame_b` (aliasing violation).
-    /// - Panics if either frame is empty (not pinned).
+    /// - [`StorageError::AliasedFrames`] if `frame_a == frame_b`.
+    /// - [`StorageError::InvalidFrameId`] if either frame index is `>= capacity`.
+    /// - [`StorageError::EmptyFrame`] if either frame is empty (not pinned).
     pub fn get_two_pages_mut(
         &mut self,
         frame_a: usize,
         frame_b: usize,
-    ) -> (&mut HeapPage, &mut HeapPage) {
-        // Enforce distinct frames to protect aliasing invariants
-        assert!(
-            frame_a != frame_b,
-            "Cannot mutably borrow the same frame twice"
-        );
-
-        // Safely obtain disjoint mutable references using pointer slicing
-        let frame_ptr = self.frames.as_mut_ptr();
-
-        // Mark dirty immediately — the caller is about to modify the pages.
-        self.dirty_flag[frame_a] = true;
-        self.dirty_flag[frame_b] = true;
-
-        unsafe {
-            let ref_a = (&mut *frame_ptr.add(frame_a))
-                .as_mut()
-                .expect("frame_a is empty — did you forget to pin the page?");
-            let ref_b = (&mut *frame_ptr.add(frame_b))
-                .as_mut()
-                .expect("frame_b is empty — did you forget to pin the page?");
-            (ref_a, ref_b)
+    ) -> Result<(&mut HeapPage, &mut HeapPage), StorageError> {
+        if frame_a == frame_b {
+            return Err(StorageError::AliasedFrames(frame_a));
         }
+        if frame_a >= self.capacity {
+            return Err(StorageError::InvalidFrameId {
+                frame_id: frame_a,
+                capacity: self.capacity,
+            });
+        }
+        if frame_b >= self.capacity {
+            return Err(StorageError::InvalidFrameId {
+                frame_id: frame_b,
+                capacity: self.capacity,
+            });
+        }
+
+        let (slot_a, slot_b) = if frame_a < frame_b {
+            let (left, right) = self.frames.split_at_mut(frame_b);
+            (&mut left[frame_a], &mut right[0])
+        } else {
+            let (left, right) = self.frames.split_at_mut(frame_a);
+            (&mut right[0], &mut left[frame_b])
+        };
+
+        let ref_a = slot_a.as_mut().ok_or(StorageError::EmptyFrame(frame_a))?;
+        let ref_b = slot_b.as_mut().ok_or(StorageError::EmptyFrame(frame_b))?;
+
+        // Mark dirty only after confirming both frames are valid and non-empty.
+        self.frame_state[frame_a] = FrameDurability::Dirty;
+        self.frame_state[frame_b] = FrameDurability::Dirty;
+
+        Ok((ref_a, ref_b))
     }
 
     /// Registers an already-opened RelationFile under `file_id`.
@@ -601,7 +622,7 @@ impl BufferPool {
                     self.page_table.remove(&(fid, page_id));
                     self.frames[frame_id] = None;
                     self.frame_to_page[frame_id] = None;
-                    self.dirty_flag[frame_id] = false;
+                    self.frame_state[frame_id] = FrameDurability::Clean;
                     self.pin_count[frame_id] = 0;
                     self.referenced[frame_id] = false;
                 }
@@ -613,48 +634,57 @@ impl BufferPool {
         Ok(())
     }
 
-    /// Writes all dirty frames belonging to `file_id` back to disk and
+    /// Writes all non-clean frames belonging to `file_id` back to disk and
     /// syncs the file. Frames belonging to other files are left untouched.
     ///
-    /// If `log_manager` is provided, enforces the WAL write-ahead rule
-    /// before writing each dirty page (`page_lsn <= flushed_lsn`).
-    ///
-    /// Call this when closing a table/index, or as a periodic per-file
-    /// flush instead of flushing the entire shared pool.
+    /// Enforces the WAL write-ahead rule (`page_lsn <= flushed_lsn`) using
+    /// `log_manager` or the pool's attached WAL manager.
     pub fn flush_file(
         &mut self,
         file_id: u32,
         log_manager: Option<&WalManager>,
     ) -> Result<(), StorageError> {
+        self.flush_matching(Some(file_id), log_manager)
+    }
+
+    /// Shared two-phase flush implementation for [`Self::flush_all`] and
+    /// [`Self::flush_file`]. Transitions `Dirty` frames to `WritePending`
+    /// after `write_page`, and promotes them to `Clean` only after `sync`.
+    fn flush_matching(
+        &mut self,
+        target_file_id: Option<u32>,
+        log_manager: Option<&WalManager>,
+    ) -> Result<(), StorageError> {
         let mut last_err: Option<StorageError> = None;
-        let mut any_written = false;
+        let mut files_to_sync: HashSet<u32> = HashSet::new();
+        let effective_lm = log_manager.or(self.log_manager.as_deref());
 
         for frame_id in 0..self.capacity {
-            // Only touch frames that (a) hold a page and (b) belong to this file.
-            let matches = match self.frame_to_page[frame_id] {
-                Some((fid, _)) if fid == file_id => true,
-                _ => false,
-            };
-
-            if !matches || !self.dirty_flag[frame_id] {
+            let state = self.frame_state[frame_id];
+            if state == FrameDurability::Clean {
                 continue;
             }
-
-            let (_, page_id) = self.frame_to_page[frame_id].expect("checked above");
-
-            // Enforce the WAL rule before the real write, same as evict()/flush_all().
-            if let Some(page) = &self.frames[frame_id] {
-                if let Some(lm) = log_manager {
-                    if page.page_lsn() > lm.get_flushed_lsn() {
-                        if let Err(e) = lm.flush() {
-                            last_err = Some(e);
-                            continue; // don't write this page if its WAL cover isn't durable
-                        }
-                    }
+            let Some((file_id, page_id)) = self.frame_to_page[frame_id] else {
+                continue;
+            };
+            if let Some(target) = target_file_id {
+                if file_id != target {
+                    continue;
                 }
             }
 
-            // Compute checksum, then write via the CORRECT file ( not a single shared heap_file)
+            if state == FrameDurability::WritePending {
+                files_to_sync.insert(file_id);
+                continue;
+            }
+
+            if let Some(page) = &self.frames[frame_id] {
+                if let Err(e) = Self::enforce_wal(page, effective_lm) {
+                    last_err = Some(e);
+                    continue;
+                }
+            }
+
             let write_result = {
                 let page = self.frames[frame_id].as_mut().expect("frame not found");
                 page.compute_checksum();
@@ -666,18 +696,28 @@ impl BufferPool {
 
             match write_result {
                 Ok(_) => {
-                    self.dirty_flag[frame_id] = false;
-                    any_written = true;
+                    self.frame_state[frame_id] = FrameDurability::WritePending;
+                    files_to_sync.insert(file_id);
                 }
                 Err(e) => last_err = Some(e),
             }
         }
 
-        // Only checkpoint (truncate WAL) if nothing failed — a failed write
-        // means the WAL is still the only durable record of that page.
-        if last_err.is_none() && any_written {
-            if let Some(heap_file) = self.relation_files.get_mut(&file_id) {
-                heap_file.sync()?;
+        for file_id in files_to_sync {
+            match self.relation_files.get_mut(&file_id) {
+                Some(heap_file) => match heap_file.sync() {
+                    Ok(_) => {
+                        for frame_id in 0..self.capacity {
+                            if self.frame_state[frame_id] == FrameDurability::WritePending
+                                && matches!(self.frame_to_page[frame_id], Some((fid, _)) if fid == file_id)
+                            {
+                                self.frame_state[frame_id] = FrameDurability::Clean;
+                            }
+                        }
+                    }
+                    Err(e) => last_err = Some(e),
+                },
+                None => last_err = Some(StorageError::UnknownFile(file_id)),
             }
         }
 
@@ -692,7 +732,7 @@ impl BufferPool {
     pub fn get_dirty_pages(&self) -> Vec<(u32, u32)> {
         let mut result: Vec<(u32, u32)> = Vec::new();
         for frame_id in 0..self.capacity {
-            if self.dirty_flag[frame_id] {
+            if self.frame_state[frame_id] != FrameDurability::Clean {
                 if let Some((file_id, page_id)) = self.frame_to_page[frame_id] {
                     result.push((file_id, page_id));
                 }
@@ -701,11 +741,40 @@ impl BufferPool {
 
         result
     }
+
+    pub fn shutdown(&mut self, log_manager: &WalManager) -> Result<(), StorageError> {
+        log_manager.flush()?;
+        self.flush_all(Some(log_manager))
+    }
+
+    pub fn pin_page_guard(
+        &mut self,
+        file_id: u32,
+        page_id: u32,
+    ) -> Result<PageGuard<'_>, StorageError> {
+        let frame_id = self.pin_page(file_id, page_id)?;
+        Ok(PageGuard::new(self, frame_id))
+    }
+
+    pub fn new_page_guard(&mut self, file_id: u32) -> Result<(u32, PageGuard<'_>), StorageError> {
+        let (page_id, frame_id) = self.new_page(file_id)?;
+        Ok((page_id, PageGuard::new(self, frame_id)))
+    }
 }
 
 impl Drop for BufferPool {
     fn drop(&mut self) {
-        // Flush all dirty pages to the heap file on disk before dropping
-        let _ = self.flush_all(None);
+        let dirty_count = self
+            .frame_state
+            .iter()
+            .filter(|&&d| d != FrameDurability::Clean)
+            .count();
+        if dirty_count > 0 {
+            eprintln!(
+                "WARNING: BufferPool dropped with {} dirty frame(s) still unflushed; \
+                 call flush_all() or shutdown() before dropping.",
+                dirty_count
+            );
+        }
     }
 }

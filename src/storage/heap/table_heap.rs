@@ -119,17 +119,17 @@ impl TableHeap {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
 
-        let (page_id, frame_id) = if bp.num_pages(self.file_id)? == 0 {
-            bp.new_page(self.file_id)?
+        let (page_id, mut guard) = if bp.num_pages(self.file_id)? == 0 {
+            bp.new_page_guard(self.file_id)?
         } else {
             let last_page_id = bp.num_pages(self.file_id)? - 1;
-            let frame_id = bp.pin_page(self.file_id, last_page_id)?;
-            (last_page_id, frame_id)
+            let guard = bp.pin_page_guard(self.file_id, last_page_id)?;
+            (last_page_id, guard)
         };
 
         // Trying to insert into current page
         let inserted = {
-            let page = bp.get_page_mut(frame_id);
+            let page = guard.page_mut()?;
             if has_toast {
                 let flags = page.flags() | PageFlags::HAS_TOAST;
                 page.set_flags(flags);
@@ -158,7 +158,7 @@ impl TableHeap {
                     after_image: bytes.clone(),
                 };
                 let lsn = lm.append_record(&mut record)?;
-                bp.get_page_mut(frame_id).set_page_lsn(lsn.0);
+                guard.page_mut()?.set_page_lsn(lsn.0);
 
                 // Updating the transaction's backward chain pointer
                 if let Some(t) = txn.as_mut() {
@@ -166,17 +166,17 @@ impl TableHeap {
                 }
             }
 
-            bp.unpin_page(frame_id, true);
+            guard.release()?;
             return Ok((page_id, slot_id));
         }
 
-        // Current page was full allocate new page
-        bp.unpin_page(frame_id, false);
+        // Current page was full; release before allocating a new page.
+        guard.release()?;
 
-        let (new_page_id, new_frame_id) = bp.new_page(self.file_id)?;
+        let (new_page_id, mut new_guard) = bp.new_page_guard(self.file_id)?;
 
         let inserted = {
-            let page = bp.get_page_mut(new_frame_id);
+            let page = new_guard.page_mut()?;
             if has_toast {
                 let flags = page.flags() | PageFlags::HAS_TOAST;
                 page.set_flags(flags);
@@ -204,7 +204,7 @@ impl TableHeap {
                     after_image: bytes,
                 };
                 let lsn = lm.append_record(&mut record)?;
-                bp.get_page_mut(new_frame_id).set_page_lsn(lsn.0);
+                new_guard.page_mut()?.set_page_lsn(lsn.0);
 
                 // Update the transaction's backward chain pointer
                 if let Some(t) = txn.as_mut() {
@@ -212,10 +212,10 @@ impl TableHeap {
                 }
             }
 
-            bp.unpin_page(new_frame_id, true);
+            new_guard.release()?;
             Ok((new_page_id, slot_id))
         } else {
-            bp.unpin_page(new_frame_id, false);
+            new_guard.release()?;
             Err(StorageError::TupleError(
                 "tuple too large to fit in an empty page".to_string(),
             ))
@@ -234,9 +234,9 @@ impl TableHeap {
             .unwrap_or_else(|err| err.into_inner());
 
         for page_id in 0..bp.num_pages(self.file_id)? {
-            let frame_id = bp.pin_page(self.file_id, page_id)?;
+            let guard = bp.pin_page_guard(self.file_id, page_id)?;
 
-            let page = bp.get_page(frame_id);
+            let page = guard.page()?;
 
             for slot_id in 0..page.slot_count() {
                 if let Some(bytes) = page.get_tuple(slot_id) {
@@ -257,7 +257,7 @@ impl TableHeap {
                 }
             }
 
-            bp.unpin_page(frame_id, false);
+            guard.release()? // Explicitly unpins and propagates any error
         }
 
         Ok(all_rows)
@@ -283,7 +283,7 @@ impl TableHeap {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let frame_id = bp.pin_page(self.file_id, rid.page_id)?;
-        let page = bp.get_page(frame_id);
+        let page = bp.get_page(frame_id)?;
         let result = match page.get_tuple(rid.slot_id) {
             Some(bytes) => {
                 if bytes.len() >= TUPLE_HEADER_SIZE {
@@ -303,7 +303,7 @@ impl TableHeap {
             }
             None => None,
         };
-        bp.unpin_page(frame_id, false);
+        bp.unpin_page(frame_id, false)?;
         Ok(result)
     }
 
@@ -326,17 +326,16 @@ impl TableHeap {
             .buffer_pool
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        let frame_id = bp.pin_page(self.file_id, rid.page_id)?;
+        let mut guard = bp.pin_page_guard(self.file_id, rid.page_id)?;
 
-        let before_image = match bp.get_page(frame_id).get_tuple(rid.slot_id) {
+        let before_image = match guard.page()?.get_tuple(rid.slot_id) {
             Some(bytes) => bytes.to_vec(),
             None => {
-                bp.unpin_page(frame_id, false); // Not dirty because nothing changed
                 return Ok(false);
             }
         };
 
-        bp.get_page_mut(frame_id).delete_tuple(rid.slot_id);
+        guard.page_mut()?.delete_tuple(rid.slot_id); // Sets is_dirty = true
 
         // WAL logging for delete page
         if let Some(lm) = log_manager {
@@ -359,14 +358,14 @@ impl TableHeap {
             };
 
             let lsn = lm.append_record(&mut record)?;
-            bp.get_page_mut(frame_id).set_page_lsn(lsn.0);
+            guard.page_mut()?.set_page_lsn(lsn.0);
 
             if let Some(t) = txn.as_mut() {
                 t.last_lsn = lsn.0;
             }
         }
 
-        bp.unpin_page(frame_id, true);
+        guard.release()?; // Unpins with is_dirty = true
         Ok(true)
     }
 
@@ -399,16 +398,16 @@ impl TableHeap {
 
         let frame_id = bp.pin_page(self.file_id, rid.page_id)?;
 
-        let before_image = match bp.get_page(frame_id).get_tuple(rid.slot_id) {
+        let before_image = match bp.get_page(frame_id)?.get_tuple(rid.slot_id) {
             Some(old_bytes) => old_bytes.to_vec(),
             None => {
-                bp.unpin_page(frame_id, false);
+                bp.unpin_page(frame_id, false)?;
                 return Ok(false);
             }
         };
 
-        bp.get_page_mut(frame_id).delete_tuple(rid.slot_id);
-        let page = bp.get_page_mut(frame_id);
+        bp.get_page_mut(frame_id)?.delete_tuple(rid.slot_id);
+        let page = bp.get_page_mut(frame_id)?;
         if has_toast {
             let flags = page.flags() | PageFlags::HAS_TOAST;
             page.set_flags(flags);
@@ -435,14 +434,14 @@ impl TableHeap {
             };
 
             let lsn = lm.append_record(&mut record)?;
-            bp.get_page_mut(frame_id).set_page_lsn(lsn.0);
+            bp.get_page_mut(frame_id)?.set_page_lsn(lsn.0);
 
             if let Some(t) = txn.as_mut() {
                 t.last_lsn = lsn.0;
             }
         }
 
-        bp.unpin_page(frame_id, true);
+        bp.unpin_page(frame_id, true)?;
         Ok(true)
     }
 
@@ -463,18 +462,18 @@ impl TableHeap {
             let frame_id = bp.pin_page(self.file_id, page_id)?;
 
             let (fragmented, dirty) = {
-                let page = bp.get_page(frame_id);
+                let page = bp.get_page(frame_id)?;
                 let frag = page.fragmented_space();
                 (frag, frag > 0)
             };
 
             if dirty {
-                let page = bp.get_page_mut(frame_id);
+                let page = bp.get_page_mut(frame_id)?;
                 page.compact();
                 total_reclaimed += fragmented;
             }
 
-            bp.unpin_page(frame_id, dirty);
+            bp.unpin_page(frame_id, dirty)?;
         }
 
         Ok(total_reclaimed)
@@ -504,7 +503,7 @@ impl TableHeap {
             .unwrap_or_else(|err| err.into_inner());
 
         let frame_id = bp.pin_page(self.file_id, rid.page_id)?;
-        let page = bp.get_page_mut(frame_id);
+        let page = bp.get_page_mut(frame_id)?;
 
         if let Some(bytes) = page.get_tuple_mut(rid.slot_id) {
             if bytes.len() >= TUPLE_HEADER_SIZE {
@@ -516,7 +515,7 @@ impl TableHeap {
         }
 
         // Unpin and mark dirty so lock state persists through buffer eviction
-        bp.unpin_page(frame_id, true);
+        bp.unpin_page(frame_id, true)?;
         Ok(())
     }
 }

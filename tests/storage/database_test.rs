@@ -140,13 +140,20 @@ mod tests {
         assert_eq!(page_id, 0);
 
         // Insert a tuple while the page is pinned.
-        let slot = bp.get_page_mut(frame_id).insert_tuple(b"hello").unwrap();
-        bp.unpin_page(frame_id, true);
+        let slot = bp
+            .get_page_mut(frame_id)
+            .unwrap()
+            .insert_tuple(b"hello")
+            .unwrap();
+        bp.unpin_page(frame_id, true).unwrap();
 
         // Pin again and verify the tuple is still there (still in cache).
         let frame_id2 = bp.pin_page(0, page_id).unwrap();
-        assert_eq!(bp.get_page(frame_id2).get_tuple(slot), Some(&b"hello"[..]));
-        bp.unpin_page(frame_id2, false);
+        assert_eq!(
+            bp.get_page(frame_id2).unwrap().get_tuple(slot),
+            Some(&b"hello"[..])
+        );
+        bp.unpin_page(frame_id2, false).unwrap();
 
         rm(&path);
     }
@@ -156,14 +163,14 @@ mod tests {
         let (mut bp, path) = make_pool("cache_hit", 4);
 
         let (page_id, frame_id) = bp.new_page(0).unwrap();
-        bp.unpin_page(frame_id, false);
+        bp.unpin_page(frame_id, false).unwrap();
 
         // Pin the same page twice — both should return the same frame.
         let f1 = bp.pin_page(0, page_id).unwrap();
         let f2 = bp.pin_page(0, page_id).unwrap();
         assert_eq!(f1, f2);
-        bp.unpin_page(f1, false);
-        bp.unpin_page(f2, false);
+        bp.unpin_page(f1, false).unwrap();
+        bp.unpin_page(f2, false).unwrap();
 
         rm(&path);
     }
@@ -175,21 +182,25 @@ mod tests {
 
         // Allocate two pages but we only have 1 frame.
         let (p0, f0) = bp.new_page(0).unwrap();
-        let slot = bp.get_page_mut(f0).insert_tuple(b"evict me").unwrap();
-        bp.unpin_page(f0, true); // dirty — must be written on eviction
+        let slot = bp
+            .get_page_mut(f0)
+            .unwrap()
+            .insert_tuple(b"evict me")
+            .unwrap();
+        bp.unpin_page(f0, true).unwrap(); // dirty — must be written on eviction
 
         // Pinning p1 forces eviction of p0 (the only unpinned frame).
         let (_p1, f1) = bp.new_page(0).unwrap();
-        bp.unpin_page(f1, false);
+        bp.unpin_page(f1, false).unwrap();
 
         // Now pin p0 again — it must be reloaded from disk.
         let f0b = bp.pin_page(0, p0).unwrap();
         assert_eq!(
-            bp.get_page(f0b).get_tuple(slot),
+            bp.get_page(f0b).unwrap().get_tuple(slot),
             Some(&b"evict me"[..]),
             "dirty page should have been written back to disk before eviction"
         );
-        bp.unpin_page(f0b, false);
+        bp.unpin_page(f0b, false).unwrap();
 
         rm(&path);
     }
@@ -201,9 +212,10 @@ mod tests {
         let (page_id, frame_id) = bp.new_page(0).unwrap();
         let slot = bp
             .get_page_mut(frame_id)
+            .unwrap()
             .insert_tuple(b"flush test")
             .unwrap();
-        bp.unpin_page(frame_id, true);
+        bp.unpin_page(frame_id, true).unwrap();
 
         bp.flush_all(None).unwrap();
 
@@ -569,11 +581,11 @@ mod tests {
         let bp_handle = th.buffer_pool_handle();
         let mut bp = bp_handle.lock().unwrap();
         let frame_id = bp.pin_page(th.file_id(), page_id).unwrap();
-        let page = bp.get_page(frame_id);
+        let page = bp.get_page(frame_id).unwrap();
 
         // page_lsn must be 1 (first assigned LSN)
         assert_eq!(page.page_lsn(), 1);
-        bp.unpin_page(frame_id, false);
+        bp.unpin_page(frame_id, false).unwrap();
         drop(bp);
 
         let _ = std::fs::remove_dir_all(&path);
@@ -613,10 +625,10 @@ mod tests {
         let lsn = log_manager.append_record(&mut dummy).unwrap();
         assert_eq!(log_manager.get_flushed_lsn(), 0);
 
-        let page = bp.get_page_mut(frame_id);
+        let page = bp.get_page_mut(frame_id).unwrap();
         page.set_page_lsn(lsn.0);
         page.insert_tuple(b"test").unwrap();
-        bp.unpin_page(frame_id, true);
+        bp.unpin_page(frame_id, true).unwrap();
 
         // Calling flush_all with log_manager must enforce WAL flush before disk write
         bp.flush_all(Some(&log_manager)).unwrap();
