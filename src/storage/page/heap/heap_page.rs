@@ -340,6 +340,76 @@ impl<T: AsRef<[u8]> + AsMut<[u8]>> HeapPage<T> {
         Some(slot_id)
     }
 
+    /// Inserts `tuple` at the specified `slot_id` and returns `Some(slot_id)`.
+    ///
+    /// Returns `None` if `tuple.len()` exceeds `u16::MAX`, if `slot_id` already
+    /// holds a live tuple (`length != 0`), or if there is not enough free space
+    /// on the page even after compaction.
+    ///
+    /// # Slot allocation and reuse
+    ///
+    /// - If `slot_id < self.slot_count()`, the existing deleted slot is reused
+    ///   without growing the slot array (`needed = tuple.len()`).
+    /// - If `slot_id >= self.slot_count()`, the slot array is extended to
+    ///   `slot_id + 1` (`needed = tuple.len() + extra_slots * SLOT_SIZE`), and
+    ///   any intermediate slots in `current_slots..slot_id` are initialized as
+    ///   empty `(0, 0)` markers.
+    pub fn insert_tuple_at_slot(&mut self, slot_id: u16, tuple: &[u8]) -> Option<u16> {
+        let tuple_len = tuple.len();
+        // A single tuple must fit in a u16 length field.
+        if tuple_len > u16::MAX as usize {
+            return None;
+        }
+
+        let current_slots = self.slot_count();
+        let extra_slots = if slot_id >= current_slots {
+            (slot_id as usize + 1) - current_slots as usize
+        } else {
+            // Reject if the target slot already holds a live tuple.
+            if let Some((_, len)) = self.read_slot(slot_id) {
+                if len != 0 {
+                    return None;
+                }
+            }
+            0
+        };
+
+        let needed = tuple_len + extra_slots * SLOT_SIZE;
+
+        // Check if contiguous free space is available right now.
+        if self.free_space() < needed {
+            // If contiguous space is lacking, check if compacting will free up enough space.
+            if self.total_free_space() >= needed {
+                self.compact();
+            } else {
+                // Not enough space even after compaction.
+                return None;
+            }
+        }
+
+        let slot_array_end = HEADER_SIZE + self.slot_count() as usize * SLOT_SIZE;
+        let fsp = self.free_space_pointer() as usize;
+        if fsp < slot_array_end || needed > fsp - slot_array_end {
+            return None;
+        }
+
+        // New tuple data is written just below the current free-space
+        // pointer, growing the tuple-data region toward the slot array.
+        let new_fsp = self.free_space_pointer() as usize - tuple_len;
+        self.data.as_mut()[new_fsp..new_fsp + tuple_len].copy_from_slice(tuple);
+        self.set_free_space_pointer(new_fsp as u16);
+
+        if extra_slots > 0 {
+            for id in current_slots..slot_id {
+                self.write_slot(id, 0, 0);
+            }
+            self.set_slot_count(slot_id + 1);
+        }
+
+        self.write_slot(slot_id, new_fsp as u16, tuple_len as u16);
+        Some(slot_id)
+    }
+
     /// Marks the tuple in `slot_id` as deleted.
     ///
     /// Returns `true` if the slot existed and was not already deleted,

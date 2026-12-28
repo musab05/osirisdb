@@ -2,13 +2,27 @@ use std::vec;
 
 use crate::storage::StorageError;
 
+/// Serializable snapshot of active transactions and dirty pages captured
+/// during a fuzzy checkpoint.
+///
+/// Stored as the `after_image` payload of a `CheckpointEnd` WAL record so
+/// recovery analysis can reconstruct the Active Transaction Table (ATT) and
+/// Dirty Page Table (DPT) without scanning from LSN 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointData {
-    pub active_txns: Vec<(u64, u64)>,        // (txn_id, last_lsn)
-    pub dirty_pages: Vec<((u32, u32), u64)>, // ((file_id, page_id), rec_lsn)
+    /// Active transactions at checkpoint time as `(txn_id, last_lsn)` pairs.
+    pub active_txns: Vec<(u64, u64)>,
+
+    /// Dirty pages at checkpoint time as `((file_id, page_id), rec_lsn)` pairs.
+    pub dirty_pages: Vec<((u32, u32), u64)>,
 }
 
 impl CheckpointData {
+    /// Serializes this checkpoint snapshot into a little-endian byte vector.
+    ///
+    /// Layout:
+    /// - `active_txns.len()` (`u32`), followed by `(txn_id: u64, last_lsn: u64)` entries
+    /// - `dirty_pages.len()` (`u32`), followed by `(file_id: u32, page_id: u32, rec_lsn: u64)` entries
     pub fn serialize(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
 
@@ -30,6 +44,10 @@ impl CheckpointData {
         bytes
     }
 
+    /// Deserializes a [`CheckpointData`] snapshot from a little-endian byte slice.
+    ///
+    /// Returns an empty snapshot if `bytes` is shorter than 8 bytes, and stops
+    /// reading entries if the slice ends mid-record.
     pub fn deserialize(bytes: &[u8]) -> Result<Self, StorageError> {
         if bytes.len() < 8 {
             return Ok(Self {

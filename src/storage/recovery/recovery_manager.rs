@@ -12,14 +12,26 @@ use crate::storage::{
     wal::wal_record::{WalRecord, WalRecordType},
 };
 
+/// Implements three-phase ARIES crash recovery (Analysis, Redo, Undo) over
+/// the write-ahead log and relation files.
 pub struct RecoveryManager {
+    /// Path to the WAL file scanned during recovery.
     log_path: PathBuf,
+
+    /// Path to the checkpoint metadata file containing the master LSN.
     meta_path: PathBuf,
+
+    /// Registry mapping `file_id`s in WAL records to relation file paths.
     file_registry: Arc<FileRegistry>,
+
+    /// WAL manager used to append Compensation Log Records (CLRs) and `Abort`
+    /// records during the Undo phase.
     log_manager: Arc<WalManager>,
 }
 
 impl RecoveryManager {
+    /// Creates a new [`RecoveryManager`] for the given WAL file, checkpoint
+    /// metadata file, file registry, and WAL manager.
     pub fn new(
         log_path: impl AsRef<Path>,
         meta_path: impl AsRef<Path>,
@@ -34,7 +46,15 @@ impl RecoveryManager {
         }
     }
 
-    /// Helper that sequentially reads and deserializes all [`WalRecord`]s from the WAL file.
+    /// Sequentially reads and deserializes all [`WalRecord`]s from `log_path`.
+    ///
+    /// Returns an empty vector if `log_path` does not exist, and stops cleanly
+    /// if a trailing partial record is encountered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if opening/reading `log_path` fails or a
+    /// record fails deserialization or checksum verification.
     pub fn read_log_records(log_path: &Path) -> Result<Vec<WalRecord>, StorageError> {
         if !log_path.exists() {
             return Ok(Vec::new());
@@ -76,7 +96,13 @@ impl RecoveryManager {
         Ok(records)
     }
 
-    /// Analyze - Returns: (ATT: txn_id -> last_lsn, DPT: (file_id, page_id) -> rec_lsn, redo_lsn)
+    /// Phase 1 (Analysis): scans WAL records from `start_lsn` onward to
+    /// reconstruct the Active Transaction Table (ATT) and Dirty Page Table (DPT).
+    ///
+    /// Returns `(att, dpt, redo_lsn)` where:
+    /// - `att` maps each uncommitted `txn_id` to its latest `lsn`.
+    /// - `dpt` maps each dirty `(file_id, page_id)` to its `rec_lsn`.
+    /// - `redo_lsn` is the minimum `rec_lsn` in `dpt` (or `start_lsn` if empty).
     pub fn analyze(
         &self,
         records: &[WalRecord],
@@ -133,7 +159,17 @@ impl RecoveryManager {
         (att, dpt, redo_lsn)
     }
 
-    /// Redo — Re-applies all missing changes from redo_lsn forward.
+    /// Phase 2 (Redo): replays page-modifying WAL records from `redo_lsn`
+    /// forward to restore the database to its pre-crash state.
+    ///
+    /// Skips records whose `(file_id, page_id)` is absent from `dpt`, whose
+    /// `lsn` precedes the page's `rec_lsn`, or whose changes are already
+    /// reflected on disk (`page.page_lsn() >= record.lsn`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if opening, allocating, reading, or writing a
+    /// relation file fails.
     pub fn redo(
         &self,
         records: &[WalRecord],
@@ -189,12 +225,24 @@ impl RecoveryManager {
 
             // Re-apply the operation to the page
             match record.record_type {
-                WalRecordType::Insert | WalRecordType::Compensation => {
-                    page.insert_tuple(&record.after_image);
+                WalRecordType::Insert => {
+                    page.insert_tuple_at_slot(record.offset, &record.after_image);
+                }
+                WalRecordType::Compensation => {
+                    if record.after_image.is_empty() {
+                        // CLR from undoing an Insert: mark `record.offset` as deleted
+                        page.delete_tuple(record.offset);
+                    } else if page
+                        .insert_tuple_at_slot(record.offset, &record.after_image)
+                        .is_none()
+                    {
+                        // Fallback (e.g. Update CLR where `record.offset` is occupied or doesn't fit at that slot).
+                        page.insert_tuple(&record.after_image);
+                    }
                 }
                 WalRecordType::Update => {
                     page.delete_tuple(record.offset);
-                    page.insert_tuple(&record.after_image);
+                    page.insert_tuple_at_slot(record.offset, &record.after_image);
                 }
                 WalRecordType::Delete => {
                     page.delete_tuple(record.offset);
@@ -212,7 +260,17 @@ impl RecoveryManager {
         Ok(())
     }
 
-    /// Undo — Rolls back all active/uncommitted transactions backward.
+    /// Phase 3 (Undo): rolls back all uncommitted transactions in `att` in
+    /// reverse LSN order.
+    ///
+    /// Processes the highest remaining LSN across all loser transactions at
+    /// each step, applies the inverse page operation, logs a Compensation Log
+    /// Record (CLR), and writes an `Abort` record once `prev_lsn == 0`, then
+    /// flushes the WAL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if relation file I/O or WAL append/flush fails.
     pub fn undo(
         &self,
         records: &[WalRecord],
@@ -240,19 +298,7 @@ impl RecoveryManager {
 
             // If this record modified a page, apply the reverse (undo) operation
             match record.record_type {
-                WalRecordType::Insert => {
-                    // Undo Insert: Delete the inserted tuple from the page
-                    if let Some(file_path) = self.file_registry.get_path(record.file_id) {
-                        if file_path.exists() {
-                            let mut heap_file = RelationFile::open(&file_path)?;
-                            if record.page_id < heap_file.num_pages {
-                                let mut page = heap_file.read_page(record.page_id)?;
-                                page.delete_tuple(record.offset);
-                                page.compute_checksum();
-                                heap_file.write_page(record.page_id, &page)?;
-                            }
-                        }
-                    }
+                WalRecordType::Insert => {                    
                     // Write a Compensation Log Record (CLR)
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -266,21 +312,25 @@ impl RecoveryManager {
                         before_image: vec![],
                         after_image: vec![],
                     };
-                    self.log_manager.append_record(&mut clr)?;
-                }
-                WalRecordType::Delete => {
-                    // Undo Delete: Re-insert the old tuple (before_image)
+                    let clr_lsn = self.log_manager.append_record(&mut clr)?;
+                    self.log_manager.flush()?;
+
+                    // Undo Insert: Delete the inserted tuple from the page
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
                             let mut heap_file = RelationFile::open(&file_path)?;
                             if record.page_id < heap_file.num_pages {
                                 let mut page = heap_file.read_page(record.page_id)?;
-                                page.insert_tuple(&record.before_image);
+                                page.delete_tuple(record.offset);
+                                page.set_page_lsn(clr_lsn.0);
                                 page.compute_checksum();
                                 heap_file.write_page(record.page_id, &page)?;
                             }
                         }
                     }
+                }
+                WalRecordType::Delete => {
+                    
                     // Write CLR with the restored bytes
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -294,9 +344,46 @@ impl RecoveryManager {
                         before_image: vec![],
                         after_image: record.before_image.clone(),
                     };
-                    self.log_manager.append_record(&mut clr)?;
+                    let clr_lsn = self.log_manager.append_record(&mut clr)?;
+                    self.log_manager.flush()?;
+
+                    // Undo Delete: Re-insert the old tuple (before_image)
+                    if let Some(file_path) = self.file_registry.get_path(record.file_id) {
+                        if file_path.exists() {
+                            let mut heap_file = RelationFile::open(&file_path)?;
+                            if record.page_id < heap_file.num_pages {
+                                let mut page = heap_file.read_page(record.page_id)?;
+                                if page
+                                    .insert_tuple_at_slot(record.offset, &record.before_image)
+                                    .is_none()
+                                {
+                                    page.insert_tuple(&record.before_image);
+                                }
+                                page.set_page_lsn(clr_lsn.0);
+                                page.compute_checksum();
+                                heap_file.write_page(record.page_id, &page)?;
+                            }
+                        }
+                    }
                 }
                 WalRecordType::Update => {
+                    
+                    // Write CLR
+                    let mut clr = WalRecord {
+                        lsn: 0,
+                        prev_lsn: record.prev_lsn,
+                        txn_id: record.txn_id,
+                        record_type: WalRecordType::Compensation,
+                        file_id: record.file_id,
+                        page_id: record.page_id,
+                        offset: record.offset,
+                        length: record.before_image.len() as u16,
+                        before_image: vec![],
+                        after_image: record.before_image.clone(),
+                    };
+                    let clr_lsn = self.log_manager.append_record(&mut clr)?;
+                    self.log_manager.flush()?;
+                    
                     // Undo Update: Delete the updated tuple (after_image) and restore before_image
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
@@ -314,25 +401,12 @@ impl RecoveryManager {
                                     page.delete_tuple(record.offset);
                                 }
                                 page.insert_tuple(&record.before_image);
+                                page.set_page_lsn(clr_lsn.0);
                                 page.compute_checksum();
                                 heap_file.write_page(record.page_id, &page)?;
                             }
                         }
                     }
-                    // Write CLR
-                    let mut clr = WalRecord {
-                        lsn: 0,
-                        prev_lsn: record.prev_lsn,
-                        txn_id: record.txn_id,
-                        record_type: WalRecordType::Compensation,
-                        file_id: record.file_id,
-                        page_id: record.page_id,
-                        offset: record.offset,
-                        length: record.before_image.len() as u16,
-                        before_image: vec![],
-                        after_image: record.before_image.clone(),
-                    };
-                    self.log_manager.append_record(&mut clr)?;
                 }
                 WalRecordType::Compensation => {
                     // CLR records are NEVER undone — just follow prev_lsn!
@@ -371,7 +445,16 @@ impl RecoveryManager {
         Ok(())
     }
 
-    /// Executes the complete 3-phase ARIES crash recovery algorithm.
+    /// Executes the full three-phase ARIES crash recovery sequence.
+    ///
+    /// Reads the master checkpoint LSN from `meta_path` (defaulting to `1` if
+    /// absent), loads WAL records from `log_path`, and runs [`Self::analyze`],
+    /// [`Self::redo`], and [`Self::undo`] in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if reading metadata/WAL records or any recovery
+    /// phase fails.
     pub fn recover(&self) -> Result<(), StorageError> {
         // 1. Read master record (checkpoint.meta) to find checkpoint start LSN
         let ckpt_begin_lsn = if self.meta_path.exists() {

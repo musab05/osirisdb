@@ -6,7 +6,6 @@ authors = ["Musab Khan <musab05ahs@gmail.com>"]
 description = "A SQL database engine built from scratch in Rust featuring a custom parser, binder, query planner, optimizer, catalog, and storage engine."
 license = "Apache-2.0"
 repository = "https://github.com/musab05/osirisdb"
-homepage = "https://github.com/musab05/osirisdb"
 documentation = "https://docs.rs/osirisdb"
 readme = "README.md"
 keywords = ["sql", "database", "dbms", "query-engine", "rust"]

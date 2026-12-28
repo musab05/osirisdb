@@ -216,8 +216,13 @@ impl TransactionManager {
                         Err(e) => return Err(e),
                     };
 
-                    bp.get_page_mut(frame_id)?
-                        .insert_tuple(&record.before_image);
+                    let page = bp.get_page_mut(frame_id)?;
+                    if page
+                        .insert_tuple_at_slot(record.offset, &record.before_image)
+                        .is_none()
+                    {
+                        page.insert_tuple(&record.before_image);
+                    }
 
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -259,9 +264,14 @@ impl TransactionManager {
                         Err(e) => return Err(e),
                     };
 
-                    bp.get_page_mut(frame_id)?.delete_tuple(record.offset);
-                    bp.get_page_mut(frame_id)?
-                        .insert_tuple(&record.before_image);
+                    let page = bp.get_page_mut(frame_id)?;
+                    page.delete_tuple(record.offset);
+                    if page
+                        .insert_tuple_at_slot(record.offset, &record.before_image)
+                        .is_none()
+                    {
+                        page.insert_tuple(&record.before_image);
+                    }
 
                     let mut clr = WalRecord {
                         lsn: 0,

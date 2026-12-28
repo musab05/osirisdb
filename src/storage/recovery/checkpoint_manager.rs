@@ -11,14 +11,29 @@ use crate::storage::{
     wal::wal_record::{WalRecord, WalRecordType},
 };
 
+/// Coordinates fuzzy checkpoints and WAL space reclamation.
+///
+/// A checkpoint records a `CheckpointBegin` / `CheckpointEnd` pair in the WAL
+/// containing a snapshot of active transactions and dirty pages, flushes the
+/// WAL to disk, updates the master checkpoint metadata file, and truncates
+/// WAL records prior to the checkpoint.
 pub struct CheckpointManager {
+    /// Shared write-ahead log manager used to append, flush, and truncate records.
     log_manager: Arc<WalManager>,
+
+    /// Transaction manager queried for the active transaction table snapshot.
     txn_manager: Arc<TransactionManager>,
+
+    /// Path to the master checkpoint metadata file storing the latest `begin_lsn`.
     meta_path: PathBuf,
+
+    /// Shared buffer pool queried for the dirty page table snapshot.
     buffer_pool: Arc<Mutex<BufferPool>>,
 }
 
 impl CheckpointManager {
+    /// Creates a new [`CheckpointManager`] writing master checkpoint metadata to
+    /// `meta_path`.
     pub fn new(
         log_manager: Arc<WalManager>,
         txn_manager: Arc<TransactionManager>,
@@ -33,6 +48,21 @@ impl CheckpointManager {
         }
     }
 
+    /// Executes a fuzzy checkpoint and returns the `CheckpointBegin` LSN.
+    ///
+    /// Steps performed:
+    /// 1. Appends a `CheckpointBegin` WAL record (`begin_lsn`).
+    /// 2. Snapshots active transactions and dirty pages (assigning `begin_lsn`
+    ///    as their conservative `rec_lsn`).
+    /// 3. Appends a `CheckpointEnd` WAL record with the serialized [`CheckpointData`].
+    /// 4. Flushes the WAL to stable storage.
+    /// 5. Writes `begin_lsn` to `meta_path` as the master record.
+    /// 6. Truncates WAL records older than `begin_lsn`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if WAL appending, flushing, truncation, or
+    /// writing the metadata file fails.
     pub fn checkpoint(&self) -> Result<u64, StorageError> {
         // Write CheckpointBegin
         let mut begin_record = WalRecord {

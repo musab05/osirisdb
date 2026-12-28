@@ -412,7 +412,7 @@ impl TableHeap {
             let flags = page.flags() | PageFlags::HAS_TOAST;
             page.set_flags(flags);
         }
-        page.insert_tuple(&bytes);
+        page.insert_tuple_at_slot(rid.slot_id, &bytes);
 
         if let Some(lm) = log_manager {
             let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
