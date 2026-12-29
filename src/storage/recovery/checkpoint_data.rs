@@ -1,5 +1,3 @@
-use std::vec;
-
 use crate::storage::StorageError;
 
 /// Serializable snapshot of active transactions and dirty pages captured
@@ -46,14 +44,13 @@ impl CheckpointData {
 
     /// Deserializes a [`CheckpointData`] snapshot from a little-endian byte slice.
     ///
-    /// Returns an empty snapshot if `bytes` is shorter than 8 bytes, and stops
-    /// reading entries if the slice ends mid-record.
+    /// Returns [`StorageError::WalError`] if `bytes` is shorter than 8 bytes,
+    /// truncated, overflows, or has trailing bytes.
     pub fn deserialize(bytes: &[u8]) -> Result<Self, StorageError> {
         if bytes.len() < 8 {
-            return Ok(Self {
-                active_txns: vec![],
-                dirty_pages: vec![],
-            });
+            return Err(StorageError::WalError(
+                "CheckpointData shorter than 8 bytes".into(),
+            ));
         }
 
         let mut cursor = 0;
@@ -62,46 +59,48 @@ impl CheckpointData {
         let txns_count = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
         cursor += 4;
 
+        let txns_bytes = txns_count.checked_mul(16).ok_or_else(|| {
+            StorageError::WalError("CheckpointData active_txns count overflow".into())
+        })?;
+        if cursor + txns_bytes + 4 > bytes.len() {
+            return Err(StorageError::WalError(
+                "CheckpointData truncated in active_txns".into(),
+            ));
+        }
+
         let mut active_txns = Vec::with_capacity(txns_count);
         for _ in 0..txns_count {
-            if cursor + 16 > bytes.len() {
-                break;
-            }
             let txn_id = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
-            cursor += 8;
-            let last_lsn = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
-            cursor += 8;
+            let last_lsn = u64::from_le_bytes(bytes[cursor + 8..cursor + 16].try_into().unwrap());
+            cursor += 16;
             active_txns.push((txn_id, last_lsn));
         }
 
         // Read dirty pages count
-        if cursor + 4 <= bytes.len() {
-            let pages_count =
-                u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
-            cursor += 4;
+        let pages_count =
+            u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
+        cursor += 4;
 
-            let mut dirty_pages = Vec::with_capacity(pages_count);
-            for _ in 0..pages_count {
-                if cursor + 16 > bytes.len() {
-                    break;
-                }
-                let file_id = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
-                cursor += 4;
-                let page_id = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
-                cursor += 4;
-                let rec_lsn = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
-                cursor += 8;
-                dirty_pages.push(((file_id, page_id), rec_lsn));
-            }
-            Ok(Self {
-                active_txns,
-                dirty_pages,
-            })
-        } else {
-            Ok(Self {
-                active_txns,
-                dirty_pages: vec![],
-            })
+        let page_bytes = pages_count.checked_mul(16).ok_or_else(|| {
+            StorageError::WalError("CheckpointData dirty_pages count overflow".into())
+        })?;
+        if cursor + page_bytes != bytes.len() {
+            return Err(StorageError::WalError(
+                "CheckpointData length mismatch in dirty_pages".into(),
+            ));
         }
+
+        let mut dirty_pages = Vec::with_capacity(pages_count);
+        for _ in 0..pages_count {
+            let file_id = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
+            let page_id = u32::from_le_bytes(bytes[cursor + 4..cursor + 8].try_into().unwrap());
+            let rec_lsn = u64::from_le_bytes(bytes[cursor + 8..cursor + 16].try_into().unwrap());
+            cursor += 16;
+            dirty_pages.push(((file_id, page_id), rec_lsn));
+        }
+        Ok(Self {
+            active_txns,
+            dirty_pages,
+        })
     }
 }

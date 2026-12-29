@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -176,6 +176,7 @@ impl RecoveryManager {
         redo_lsn: u64,
         dpt: &HashMap<(u32, u32), u64>,
     ) -> Result<(), StorageError> {
+        let mut touched_files: HashSet<u32> = HashSet::new();
         for record in records {
             // only process records at or after redo_lsn
             if record.lsn < redo_lsn {
@@ -255,8 +256,10 @@ impl RecoveryManager {
             page.set_page_lsn(record.lsn);
             page.compute_checksum();
             heap_file.write_page(record.page_id, &page)?;
+            touched_files.insert(record.file_id);
         }
 
+        self.sync_files(&touched_files)?;
         Ok(())
     }
 
@@ -276,6 +279,7 @@ impl RecoveryManager {
         records: &[WalRecord],
         att: HashMap<u64, u64>, // loser transactions: txn_id -> last_lsn
     ) -> Result<(), StorageError> {
+        let mut touched_files: HashSet<u32> = HashSet::new();
         if att.is_empty() {
             return Ok(());
         }
@@ -297,8 +301,8 @@ impl RecoveryManager {
             };
 
             // If this record modified a page, apply the reverse (undo) operation
-            match record.record_type {
-                WalRecordType::Insert => {                    
+            let next_undo_lsn = match record.record_type {
+                WalRecordType::Insert => {
                     // Write a Compensation Log Record (CLR)
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -325,12 +329,13 @@ impl RecoveryManager {
                                 page.set_page_lsn(clr_lsn.0);
                                 page.compute_checksum();
                                 heap_file.write_page(record.page_id, &page)?;
+                                touched_files.insert(record.file_id);
                             }
                         }
                     }
+                    record.prev_lsn
                 }
                 WalRecordType::Delete => {
-                    
                     // Write CLR with the restored bytes
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -357,17 +362,23 @@ impl RecoveryManager {
                                     .insert_tuple_at_slot(record.offset, &record.before_image)
                                     .is_none()
                                 {
-                                    page.insert_tuple(&record.before_image);
+                                    if page
+                                        .insert_tuple_at_slot(record.offset, &record.before_image)
+                                        .is_none()
+                                    {
+                                        page.insert_tuple(&record.before_image);
+                                    }
                                 }
                                 page.set_page_lsn(clr_lsn.0);
                                 page.compute_checksum();
                                 heap_file.write_page(record.page_id, &page)?;
+                                touched_files.insert(record.file_id);
                             }
                         }
                     }
+                    record.prev_lsn
                 }
                 WalRecordType::Update => {
-                    
                     // Write CLR
                     let mut clr = WalRecord {
                         lsn: 0,
@@ -383,7 +394,7 @@ impl RecoveryManager {
                     };
                     let clr_lsn = self.log_manager.append_record(&mut clr)?;
                     self.log_manager.flush()?;
-                    
+
                     // Undo Update: Delete the updated tuple (after_image) and restore before_image
                     if let Some(file_path) = self.file_registry.get_path(record.file_id) {
                         if file_path.exists() {
@@ -400,22 +411,30 @@ impl RecoveryManager {
                                 } else {
                                     page.delete_tuple(record.offset);
                                 }
-                                page.insert_tuple(&record.before_image);
+                                if page
+                                    .insert_tuple_at_slot(record.offset, &record.before_image)
+                                    .is_none()
+                                {
+                                    page.insert_tuple(&record.before_image);
+                                }
                                 page.set_page_lsn(clr_lsn.0);
                                 page.compute_checksum();
                                 heap_file.write_page(record.page_id, &page)?;
+                                touched_files.insert(record.file_id);
                             }
                         }
                     }
+                    record.prev_lsn
                 }
                 WalRecordType::Compensation => {
                     // CLR records are NEVER undone — just follow prev_lsn!
+                    record.prev_lsn
                 }
-                _ => {}
-            }
+                _ => record.prev_lsn,
+            };
 
             // Follow the backward prev_lsn chain:
-            if record.prev_lsn == 0 {
+            if next_undo_lsn == 0 {
                 // We reached the transaction's BEGIN record - write ABORT record!
                 let mut abort_record = WalRecord {
                     lsn: 0,
@@ -436,12 +455,13 @@ impl RecoveryManager {
                 to_undo.remove(&max_txn_id);
             } else {
                 // Move backward to predecessor record
-                to_undo.insert(max_txn_id, record.prev_lsn);
+                to_undo.insert(max_txn_id, next_undo_lsn);
             }
         }
 
         // Flush all CLR and Abort records to disk
         self.log_manager.flush()?;
+        self.sync_files(&touched_files)?;
         Ok(())
     }
 
@@ -460,8 +480,9 @@ impl RecoveryManager {
         let ckpt_begin_lsn = if self.meta_path.exists() {
             let meta_bytes =
                 std::fs::read(&self.meta_path).map_err(|e| StorageError::io(&self.meta_path, e))?;
-            if meta_bytes.len() >= 8 {
-                u64::from_le_bytes(meta_bytes[0..8].try_into().unwrap())
+            if meta_bytes.len() == 8 {
+                let lsn = u64::from_le_bytes(meta_bytes.try_into().unwrap());
+                if lsn == 0 { 1 } else { lsn }
             } else {
                 1
             }
@@ -475,8 +496,16 @@ impl RecoveryManager {
             return Ok(());
         }
 
+        // Ensure checkpoint LSN actually exists as a CheckpointBegin in the WAL;
+        // otherwise fall back to scanning from LSN 1 so no recovery work is skipped.
+        let has_valid_ckpt = ckpt_begin_lsn <= 1
+            || records.iter().any(|r| {
+                r.lsn == ckpt_begin_lsn && r.record_type == WalRecordType::CheckpointBegin
+            });
+        let start_lsn = if has_valid_ckpt { ckpt_begin_lsn } else { 1 };
+
         // 3. Phase 1: Analysis
-        let (att, dpt, redo_lsn) = self.analyze(&records, ckpt_begin_lsn);
+        let (att, dpt, redo_lsn) = self.analyze(&records, start_lsn);
 
         // 4. Phase 2: Redo (Repeating History)
         self.redo(&records, redo_lsn, &dpt)?;
@@ -484,6 +513,18 @@ impl RecoveryManager {
         // 5. Phase 3: Undo (Rolling Back Loser Transactions)
         self.undo(&records, att)?;
 
+        Ok(())
+    }
+
+    pub fn sync_files(&self, file_ids: &HashSet<u32>) -> Result<(), StorageError> {
+        for &file_id in file_ids {
+            if let Some(file_path) = self.file_registry.get_path(file_id) {
+                if file_path.exists() {
+                    let mut heap_file = RelationFile::open(&file_path)?;
+                    heap_file.sync()?;
+                }
+            }
+        }
         Ok(())
     }
 }

@@ -116,9 +116,16 @@ impl CheckpointManager {
         // Flush wal to disk for durability
         self.log_manager.flush()?;
 
-        // Write master record
-        fs::write(&self.meta_path, begin_lsn.0.to_le_bytes())
-            .map_err(|e| StorageError::io(&self.meta_path, e))?;
+        // Write master record atomically (temp file + sync + rename)
+        let tmp_path = self.meta_path.with_extension("meta.tmp");
+        {
+            let mut f = fs::File::create(&tmp_path).map_err(|e| StorageError::io(&tmp_path, e))?;
+            use std::io::Write;
+            f.write_all(&begin_lsn.0.to_le_bytes())
+                .map_err(|e| StorageError::io(&tmp_path, e))?;
+            f.sync_all().map_err(|e| StorageError::io(&tmp_path, e))?;
+        }
+        fs::rename(&tmp_path, &self.meta_path).map_err(|e| StorageError::io(&self.meta_path, e))?;
 
         // truncate WAL: discard records before this checkpoint
         self.log_manager.truncate_before(begin_lsn.0)?;

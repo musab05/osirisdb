@@ -631,3 +631,207 @@ fn test_storage_crash_triggers_recovery_on_startup() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_checkpoint_data_rejects_corrupted_or_truncated_bytes() {
+    let data = CheckpointData {
+        active_txns: vec![(1, 100), (2, 250)],
+        dirty_pages: vec![((1, 0), 100), ((1, 1), 150)],
+    };
+    let bytes = data.serialize();
+
+    // Too short (< 8 bytes)
+    assert!(CheckpointData::deserialize(&bytes[..4]).is_err());
+    // Truncated in active_txns
+    assert!(CheckpointData::deserialize(&bytes[..12]).is_err());
+    // Truncated in dirty_pages
+    assert!(CheckpointData::deserialize(&bytes[..bytes.len() - 4]).is_err());
+    // Trailing garbage bytes
+    let mut with_trailing = bytes.clone();
+    with_trailing.push(0xAA);
+    assert!(CheckpointData::deserialize(&with_trailing).is_err());
+}
+
+#[test]
+fn test_recover_ignores_invalid_checkpoint_meta_and_recovers_wal() {
+    let dir = env::temp_dir().join("osirisdb_invalid_ckpt_meta_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let log_path = dir.join("wal.log");
+    let meta_path = dir.join("checkpoint.meta");
+    let table_path = dir.join("test_table.tbl");
+
+    let registry = Arc::new(FileRegistry::new());
+    let file_id = registry.register(&table_path).unwrap();
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
+    let bp = Arc::new(Mutex::new(BufferPool::new(16)));
+    let tm = TransactionManager::new(
+        Arc::clone(&log_manager),
+        Arc::clone(&registry),
+        Arc::clone(&bp),
+    );
+
+    // Create table file with page 0
+    {
+        let mut rf = osirisdb::storage::RelationFile::open(&table_path).unwrap();
+        rf.allocate_page().unwrap();
+    }
+
+    // Committed txn inserts at slot 0; uncommitted txn inserts at slot 1
+    let mut txn1 = tm.begin().unwrap();
+    let mut ins1 = WalRecord {
+        lsn: 0,
+        prev_lsn: txn1.last_lsn,
+        txn_id: txn1.txn_id,
+        record_type: WalRecordType::Insert,
+        file_id,
+        page_id: 0,
+        offset: 0,
+        length: 5,
+        before_image: vec![],
+        after_image: b"valid".to_vec(),
+    };
+    let lsn1 = log_manager.append_record(&mut ins1).unwrap();
+    txn1.last_lsn = lsn1.0;
+    tm.commit(&mut txn1).unwrap();
+
+    let txn2 = tm.begin().unwrap();
+    let mut ins2 = WalRecord {
+        lsn: 0,
+        prev_lsn: txn2.last_lsn,
+        txn_id: txn2.txn_id,
+        record_type: WalRecordType::Insert,
+        file_id,
+        page_id: 0,
+        offset: 1,
+        length: 5,
+        before_image: vec![],
+        after_image: b"abort".to_vec(),
+    };
+    let _ = log_manager.append_record(&mut ins2).unwrap();
+    log_manager.flush().unwrap();
+
+    // Corrupt checkpoint.meta to point past the end of the WAL
+    std::fs::write(&meta_path, 999_999u64.to_le_bytes()).unwrap();
+
+    let recovery = RecoveryManager::new(&log_path, &meta_path, registry, log_manager);
+    recovery.recover().unwrap();
+
+    let mut rf = osirisdb::storage::RelationFile::open(&table_path).unwrap();
+    let page = rf.read_page(0).unwrap();
+    assert_eq!(page.get_tuple(0), Some(&b"valid"[..]));
+    assert_eq!(page.get_tuple(1), None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_redo_restores_exact_slot_id_after_earlier_delete() {
+    let dir = env::temp_dir().join("osirisdb_redo_slot_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let log_path = dir.join("wal.log");
+    let meta_path = dir.join("checkpoint.meta");
+    let table_path = dir.join("test_table.tbl");
+
+    let registry = Arc::new(FileRegistry::new());
+    let file_id = registry.register(&table_path).unwrap();
+    let log_manager = Arc::new(WalManager::new(&log_path).unwrap());
+
+    {
+        let mut rf = osirisdb::storage::RelationFile::open(&table_path).unwrap();
+        rf.allocate_page().unwrap();
+    }
+
+    // Insert slot 0, delete slot 0, insert slot 1, then update slot 1
+    let mut recs = vec![
+        WalRecord {
+            lsn: 0,
+            prev_lsn: 0,
+            txn_id: 1,
+            record_type: WalRecordType::Begin,
+            file_id: 0,
+            page_id: 0,
+            offset: 0,
+            length: 0,
+            before_image: vec![],
+            after_image: vec![],
+        },
+        WalRecord {
+            lsn: 0,
+            prev_lsn: 1,
+            txn_id: 1,
+            record_type: WalRecordType::Insert,
+            file_id,
+            page_id: 0,
+            offset: 0,
+            length: 4,
+            before_image: vec![],
+            after_image: b"row0".to_vec(),
+        },
+        WalRecord {
+            lsn: 0,
+            prev_lsn: 2,
+            txn_id: 1,
+            record_type: WalRecordType::Delete,
+            file_id,
+            page_id: 0,
+            offset: 0,
+            length: 4,
+            before_image: b"row0".to_vec(),
+            after_image: vec![],
+        },
+        WalRecord {
+            lsn: 0,
+            prev_lsn: 3,
+            txn_id: 1,
+            record_type: WalRecordType::Insert,
+            file_id,
+            page_id: 0,
+            offset: 1,
+            length: 4,
+            before_image: vec![],
+            after_image: b"row1".to_vec(),
+        },
+        WalRecord {
+            lsn: 0,
+            prev_lsn: 4,
+            txn_id: 1,
+            record_type: WalRecordType::Update,
+            file_id,
+            page_id: 0,
+            offset: 1,
+            length: 4,
+            before_image: b"row1".to_vec(),
+            after_image: b"new1".to_vec(),
+        },
+        WalRecord {
+            lsn: 0,
+            prev_lsn: 5,
+            txn_id: 1,
+            record_type: WalRecordType::Commit,
+            file_id: 0,
+            page_id: 0,
+            offset: 0,
+            length: 0,
+            before_image: vec![],
+            after_image: vec![],
+        },
+    ];
+    for r in &mut recs {
+        log_manager.append_record(r).unwrap();
+    }
+    log_manager.flush().unwrap();
+
+    let recovery = RecoveryManager::new(&log_path, &meta_path, registry, log_manager);
+    recovery.recover().unwrap();
+
+    let mut rf = osirisdb::storage::RelationFile::open(&table_path).unwrap();
+    let page = rf.read_page(0).unwrap();
+    assert_eq!(page.get_tuple(0), None);
+    assert_eq!(page.get_tuple(1), Some(&b"new1"[..]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
