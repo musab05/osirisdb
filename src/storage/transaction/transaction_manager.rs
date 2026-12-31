@@ -45,20 +45,53 @@ pub struct TransactionManager {
 }
 
 impl TransactionManager {
+    /// Opens or creates a durable [`TransactionManager`], recovering `next_txn_id`
+    /// and catching up the CLOG from the WAL and on-disk `.clog` file.
+    pub fn open_or_create(
+        log_manager: Arc<WalManager>,
+        file_registry: Arc<FileRegistry>,
+        buffer_pool: Arc<Mutex<BufferPool>>,
+    ) -> Result<Self, StorageError> {
+        let clog_path = log_manager.log_path().with_extension("clog");
+        let clog = TransactionStatusStore::open_or_create(&clog_path)?;
+        let records = RecoveryManager::read_log_records(log_manager.log_path())?;
+
+        // Replay committed/aborted WAL records into CLOG so it is caught up with the WAL.
+        for record in &records {
+            match record.record_type {
+                WalRecordType::Commit => {
+                    clog.set_status(record.txn_id, TransactionCommitStatus::Committed)?;
+                }
+                WalRecordType::Abort => {
+                    clog.set_status(record.txn_id, TransactionCommitStatus::Aborted)?;
+                }
+                _ => {}
+            }
+        }
+
+        let max_wal_txn_id = records.iter().map(|r| r.txn_id).max().unwrap_or(0);
+        let max_clog_txn_id = clog.max_txn_id();
+        let next_id = max_wal_txn_id.max(max_clog_txn_id) + 1;
+
+        Ok(Self {
+            next_txn_id: AtomicU64::new(next_id),
+            active_txns: Mutex::new(HashMap::new()),
+            log_manager,
+            clog: Arc::new(clog),
+            file_registry,
+            buffer_pool,
+            lock_manager: Arc::new(LockManager::new()),
+        })
+    }
+
+    /// Convenience wrapper around [`Self::open_or_create`] for tests and benchmarks.
     pub fn new(
         log_manager: Arc<WalManager>,
         file_registry: Arc<FileRegistry>,
         buffer_pool: Arc<Mutex<BufferPool>>,
     ) -> Self {
-        Self {
-            next_txn_id: AtomicU64::new(1), // start at 1 (0 = "no txn")
-            active_txns: Mutex::new(HashMap::new()),
-            log_manager,
-            clog: Arc::new(TransactionStatusStore::new()),
-            file_registry,
-            buffer_pool,
-            lock_manager: Arc::new(LockManager::new()),
-        }
+        Self::open_or_create(log_manager, file_registry, buffer_pool)
+            .expect("failed to initialize TransactionManager")
     }
 
     pub fn begin(&self) -> Result<Transaction, StorageError> {
@@ -91,7 +124,7 @@ impl TransactionManager {
 
         // mark as InProgress in CLOG
         self.clog
-            .set_status(txn_id, TransactionCommitStatus::InProgress);
+            .set_status(txn_id, TransactionCommitStatus::InProgress)?;
 
         Ok(txn)
     }
@@ -127,7 +160,7 @@ impl TransactionManager {
 
         // Record committed status in CLOG
         self.clog
-            .set_status(txn.txn_id, TransactionCommitStatus::Committed);
+            .set_status(txn.txn_id, TransactionCommitStatus::Committed)?;
 
         // Remove from Active Transaction Table
         self.active_txns.lock().unwrap().remove(&txn.txn_id);
@@ -136,6 +169,9 @@ impl TransactionManager {
     }
 
     pub fn abort(&self, txn: &mut Transaction) -> Result<(), StorageError> {
+        // Flush buffered WAL records so backward chain traversal sees all of this txn's records
+        self.log_manager.flush()?;
+
         // Read WAL records from disk to build the backward chain
         let log_path = self.log_manager.log_path();
         let records = RecoveryManager::read_log_records(&log_path)?;
@@ -312,9 +348,10 @@ impl TransactionManager {
             after_image: Vec::new(),
         };
 
-        // Append to WAL
+        // Append to WAL and wait until the ABORT record is durably flushed
         let lsn = self.log_manager.append_record(&mut record)?;
         txn.last_lsn = lsn.0;
+        self.log_manager.wait_for_flush(lsn.0)?;
 
         // 2PL: release all locks only after the ABORT record is durably in the WAL,
         // ensuring no other transaction sees a partially-aborted state.
@@ -325,7 +362,7 @@ impl TransactionManager {
 
         // Record aborted status in CLOG
         self.clog
-            .set_status(txn.txn_id, TransactionCommitStatus::Aborted);
+            .set_status(txn.txn_id, TransactionCommitStatus::Aborted)?;
 
         // Remove from Active Transaction Table
         self.active_txns.lock().unwrap().remove(&txn.txn_id);

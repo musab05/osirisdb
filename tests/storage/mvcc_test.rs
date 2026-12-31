@@ -29,10 +29,10 @@ fn test_clog_status_transitions_and_bit_packing() {
     assert_eq!(clog.get_status(4), TransactionCommitStatus::InProgress);
 
     // Set statuses for transactions sharing the same byte (1, 2, 3) and next byte (4)
-    clog.set_status(1, TransactionCommitStatus::Committed);
-    clog.set_status(2, TransactionCommitStatus::Aborted);
-    clog.set_status(3, TransactionCommitStatus::InProgress);
-    clog.set_status(4, TransactionCommitStatus::Committed);
+    let _ = clog.set_status(1, TransactionCommitStatus::Committed);
+    let _ = clog.set_status(2, TransactionCommitStatus::Aborted);
+    let _ = clog.set_status(3, TransactionCommitStatus::InProgress);
+    let _ = clog.set_status(4, TransactionCommitStatus::Committed);
 
     // Verify bit-packing didn't corrupt neighbor transactions
     assert_eq!(clog.get_status(1), TransactionCommitStatus::Committed);
@@ -41,7 +41,7 @@ fn test_clog_status_transitions_and_bit_packing() {
     assert_eq!(clog.get_status(4), TransactionCommitStatus::Committed);
 
     // Test a high transaction ID (triggers buffer resizing)
-    clog.set_status(10_000, TransactionCommitStatus::Committed);
+    let _ = clog.set_status(10_000, TransactionCommitStatus::Committed);
     assert_eq!(clog.get_status(10_000), TransactionCommitStatus::Committed);
     assert_eq!(clog.get_status(9_999), TransactionCommitStatus::InProgress);
 }
@@ -49,6 +49,9 @@ fn test_clog_status_transitions_and_bit_packing() {
 #[test]
 fn test_transaction_manager_clog_integration() {
     let log_path = temp_dir().join("test_clog_tm.log");
+    let clog_path = log_path.with_extension("clog");
+    let _ = fs::remove_file(&log_path);
+    let _ = fs::remove_file(&clog_path);
     let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&temp_dir()).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
@@ -93,11 +96,15 @@ fn test_transaction_manager_clog_integration() {
     );
 
     let _ = fs::remove_file(log_path);
+    let _ = fs::remove_file(clog_path);
 }
 
 #[test]
 fn test_snapshot_active_and_future_checks() {
     let log_path = temp_dir().join("test_snapshot.log");
+    let clog_path = log_path.with_extension("clog");
+    let _ = fs::remove_file(&log_path);
+    let _ = fs::remove_file(&clog_path);
     let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&temp_dir()).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
@@ -131,15 +138,16 @@ fn test_snapshot_active_and_future_checks() {
     assert!(snap.is_active(100));
 
     let _ = fs::remove_file(log_path);
+    let _ = fs::remove_file(clog_path);
 }
 
 #[test]
 fn test_visibility_rules_and_hint_bits() {
     let clog = TransactionStatusStore::new();
-    clog.set_status(10, TransactionCommitStatus::Committed);
-    clog.set_status(20, TransactionCommitStatus::Aborted);
-    clog.set_status(30, TransactionCommitStatus::Committed);
-    clog.set_status(40, TransactionCommitStatus::Committed);
+    let _ = clog.set_status(10, TransactionCommitStatus::Committed);
+    let _ = clog.set_status(20, TransactionCommitStatus::Aborted);
+    let _ = clog.set_status(30, TransactionCommitStatus::Committed);
+    let _ = clog.set_status(40, TransactionCommitStatus::Committed);
 
     let snapshot = Snapshot {
         xmin: 25,
@@ -297,11 +305,11 @@ fn test_table_heap_tuple_header_roundtrip() {
 #[test]
 fn test_deletion_visibility_rules() {
     let clog = TransactionStatusStore::new();
-    clog.set_status(10, TransactionCommitStatus::Committed); // Creator committed
-    clog.set_status(20, TransactionCommitStatus::Committed); // Deleter committed before snapshot
-    clog.set_status(30, TransactionCommitStatus::InProgress); // Deleter still in progress
-    clog.set_status(40, TransactionCommitStatus::Committed); // Deleter committed after snapshot
-    clog.set_status(50, TransactionCommitStatus::Aborted); // Deleter aborted
+    let _ = clog.set_status(10, TransactionCommitStatus::Committed); // Creator committed
+    let _ = clog.set_status(20, TransactionCommitStatus::Committed); // Deleter committed before snapshot
+    let _ = clog.set_status(30, TransactionCommitStatus::InProgress); // Deleter still in progress
+    let _ = clog.set_status(40, TransactionCommitStatus::Committed); // Deleter committed after snapshot
+    let _ = clog.set_status(50, TransactionCommitStatus::Aborted); // Deleter aborted
 
     let snapshot = Snapshot {
         xmin: 25,
@@ -396,6 +404,9 @@ fn test_deletion_visibility_rules() {
 #[test]
 fn test_snapshot_boundaries_and_empty_active() {
     let log_path = temp_dir().join("test_snap_empty.log");
+    let clog_path = log_path.with_extension("clog");
+    let _ = fs::remove_file(&log_path);
+    let _ = fs::remove_file(&clog_path);
     let lm = Arc::new(WalManager::new(&log_path).unwrap());
     let file_registry = Arc::new(FileRegistry::open_or_create(&temp_dir()).unwrap());
     let buffer_pool = Arc::new(Mutex::new(BufferPool::new(64)));
@@ -414,6 +425,7 @@ fn test_snapshot_boundaries_and_empty_active() {
     assert!(snap_empty.is_active(2));
 
     let _ = fs::remove_file(log_path);
+    let _ = fs::remove_file(clog_path);
 }
 
 #[test]
