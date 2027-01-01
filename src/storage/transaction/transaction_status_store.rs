@@ -1,8 +1,8 @@
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::RwLock,
+    sync::{Mutex, RwLock},
 };
 
 use crate::storage::StorageError;
@@ -31,6 +31,9 @@ pub struct TransactionStatusStore {
     status_bytes: RwLock<Vec<u8>>,
 
     file_path: Option<PathBuf>,
+
+    /// Cached writable handle to `file_path` so `set_status` avoids re-opening the file on every call.
+    file: Mutex<Option<File>>,
 }
 
 impl TransactionStatusStore {
@@ -38,6 +41,7 @@ impl TransactionStatusStore {
         Self {
             status_bytes: RwLock::new(Vec::new()),
             file_path: None,
+            file: Mutex::new(None),
         }
     }
 
@@ -63,12 +67,9 @@ impl TransactionStatusStore {
         lock[byte_idx] &= !(0b11 << bit_offset);
         lock[byte_idx] |= (status as u8) << bit_offset;
 
-        if let Some(ref path) = self.file_path {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .open(path)
-                .map_err(|e| StorageError::io(path, e))?;
+        let mut file_guard = self.file.lock().unwrap();
+        if let Some(ref mut file) = *file_guard {
+            let path = self.file_path.as_deref().unwrap_or_else(|| Path::new(""));
             file.seek(SeekFrom::Start(byte_idx as u64))
                 .map_err(|e| StorageError::io(path, e))?;
 
@@ -110,9 +111,15 @@ impl TransactionStatusStore {
         } else {
             Vec::new()
         };
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(path)
+            .map_err(|e| StorageError::io(path, e))?;
         Ok(Self {
             status_bytes: RwLock::new(status_bytes),
             file_path: Some(path.to_path_buf()),
+            file: Mutex::new(Some(file)),
         })
     }
 

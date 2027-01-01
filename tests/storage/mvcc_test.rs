@@ -544,3 +544,120 @@ fn test_mvcc_table_heap_end_to_end_visibility() {
     drop(th);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_clog_and_next_txn_id_persist_across_restart() {
+    let dir = temp_dir().join("test_clog_restart");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let log_path = dir.join("wal.log");
+
+    // Session 1: commit txn 1, abort txn 2, leave txn 3 in progress
+    {
+        let lm = Arc::new(WalManager::new(&log_path).unwrap());
+        let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
+        let buffer_pool = Arc::new(Mutex::new(BufferPool::new(16)));
+        let tm = TransactionManager::open_or_create(lm, file_registry, buffer_pool).unwrap();
+
+        let mut txn1 = tm.begin().unwrap();
+        let mut txn2 = tm.begin().unwrap();
+        let txn3 = tm.begin().unwrap();
+        assert_eq!(txn1.txn_id, 1);
+        assert_eq!(txn2.txn_id, 2);
+        assert_eq!(txn3.txn_id, 3);
+
+        tm.commit(&mut txn1).unwrap();
+        tm.abort(&mut txn2).unwrap();
+    }
+
+    // Session 2: reopen from disk and verify CLOG statuses + monotonic next_txn_id
+    {
+        let lm = Arc::new(WalManager::new(&log_path).unwrap());
+        let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
+        let buffer_pool = Arc::new(Mutex::new(BufferPool::new(16)));
+        let tm = TransactionManager::open_or_create(lm, file_registry, buffer_pool).unwrap();
+
+        assert_eq!(tm.clog().get_status(1), TransactionCommitStatus::Committed);
+        assert_eq!(tm.clog().get_status(2), TransactionCommitStatus::Aborted);
+        assert_eq!(tm.clog().get_status(3), TransactionCommitStatus::InProgress);
+
+        let txn4 = tm.begin().unwrap();
+        assert_eq!(txn4.txn_id, 4);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_recovery_reconstructs_clog_for_committed_and_loser_txns() {
+    use osirisdb::storage::{
+        RecoveryManager,
+        wal::wal_record::{WalRecord, WalRecordType},
+    };
+
+    let dir = temp_dir().join("test_clog_recovery");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let log_path = dir.join("wal.log");
+    let meta_path = dir.join("checkpoint.meta");
+
+    // Simulate a crash where WAL has Begin+Commit for txn 1 and only Begin for loser txn 2,
+    // while .clog was never updated.
+    {
+        let lm = Arc::new(WalManager::new(&log_path).unwrap());
+        let mut rec = WalRecord {
+            lsn: 0,
+            prev_lsn: 0,
+            txn_id: 1,
+            record_type: WalRecordType::Begin,
+            file_id: 0,
+            page_id: 0,
+            offset: 0,
+            length: 0,
+            before_image: Vec::new(),
+            after_image: Vec::new(),
+        };
+        let lsn1 = lm.append_record(&mut rec).unwrap();
+
+        let mut commit_rec = WalRecord {
+            lsn: 0,
+            prev_lsn: lsn1.0,
+            txn_id: 1,
+            record_type: WalRecordType::Commit,
+            file_id: 0,
+            page_id: 0,
+            offset: 0,
+            length: 0,
+            before_image: Vec::new(),
+            after_image: Vec::new(),
+        };
+        lm.append_record(&mut commit_rec).unwrap();
+
+        let mut loser_rec = WalRecord {
+            lsn: 0,
+            prev_lsn: 0,
+            txn_id: 2,
+            record_type: WalRecordType::Begin,
+            file_id: 0,
+            page_id: 0,
+            offset: 0,
+            length: 0,
+            before_image: Vec::new(),
+            after_image: Vec::new(),
+        };
+        lm.append_record(&mut loser_rec).unwrap();
+        lm.flush().unwrap();
+
+        let file_registry = Arc::new(FileRegistry::open_or_create(&dir).unwrap());
+        let recovery = RecoveryManager::new(&log_path, &meta_path, file_registry, Arc::clone(&lm));
+        recovery.recover().unwrap();
+    }
+
+    let clog = TransactionStatusStore::open_or_create(log_path.with_extension("clog")).unwrap();
+    assert_eq!(clog.get_status(1), TransactionCommitStatus::Committed);
+    assert_eq!(clog.get_status(2), TransactionCommitStatus::Aborted);
+
+    let _ = fs::remove_dir_all(&dir);
+}
