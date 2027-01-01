@@ -8,7 +8,8 @@ use std::{
 };
 
 use crate::storage::{
-    CheckpointData, FileRegistry, RelationFile, StorageError, WalManager,
+    CheckpointData, FileRegistry, RelationFile, StorageError, TransactionCommitStatus,
+    TransactionStatusStore, WalManager,
     wal::wal_record::{WalRecord, WalRecordType},
 };
 
@@ -27,6 +28,10 @@ pub struct RecoveryManager {
     /// WAL manager used to append Compensation Log Records (CLRs) and `Abort`
     /// records during the Undo phase.
     log_manager: Arc<WalManager>,
+
+    /// Optional CLOG store to update during recovery.
+    /// If `None`, `recover()` opens `<log_path>.clog` on disk.
+    clog: Option<Arc<TransactionStatusStore>>,
 }
 
 impl RecoveryManager {
@@ -43,7 +48,59 @@ impl RecoveryManager {
             meta_path: meta_path.as_ref().to_path_buf(),
             file_registry,
             log_manager,
+            clog: None,
         }
+    }
+
+    /// Attaches an existing [`TransactionStatusStore`] (CLOG) to update
+    /// during [`Self::recover`].
+    ///
+    /// When not set, [`Self::reconstruct_clog`] opens `<log_path>.clog` on disk.
+    pub fn with_clog(mut self, clog: Arc<TransactionStatusStore>) -> Self {
+        self.clog = Some(clog);
+        self
+    }
+
+    /// Reconstructs durable transaction commit/abort statuses in the CLOG
+    /// from the WAL records and the loser transactions rolled back in `undo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if opening or updating the CLOG file fails.
+    pub fn reconstruct_clog(
+        &self,
+        records: &[WalRecord],
+        losers: &HashMap<u64, u64>,
+    ) -> Result<(), StorageError> {
+        let owned_clog;
+        let clog = match &self.clog {
+            Some(clog) => clog.as_ref(),
+            None => {
+                let clog_path = self.log_path.with_extension("clog");
+                owned_clog = TransactionStatusStore::open_or_create(&clog_path)?;
+                &owned_clog
+            }
+        };
+
+        // 1. Replay explicit Commit / Abort outcomes from the WAL
+        for record in records {
+            match record.record_type {
+                WalRecordType::Commit => {
+                    clog.set_status(record.txn_id, TransactionCommitStatus::Committed)?;
+                }
+                WalRecordType::Abort => {
+                    clog.set_status(record.txn_id, TransactionCommitStatus::Aborted)?;
+                }
+                _ => {}
+            }
+        }
+
+        // 2. Mark all loser transactions (rolled back by undo) as Aborted
+        for &txn_id in losers.keys() {
+            clog.set_status(txn_id, TransactionCommitStatus::Aborted)?;
+        }
+
+        Ok(())
     }
 
     /// Sequentially reads and deserializes all [`WalRecord`]s from `log_path`.
@@ -465,11 +522,11 @@ impl RecoveryManager {
         Ok(())
     }
 
-    /// Executes the full three-phase ARIES crash recovery sequence.
+    /// Executes the full ARIES crash recovery sequence and CLOG reconstruction.
     ///
     /// Reads the master checkpoint LSN from `meta_path` (defaulting to `1` if
     /// absent), loads WAL records from `log_path`, and runs [`Self::analyze`],
-    /// [`Self::redo`], and [`Self::undo`] in order.
+    /// [`Self::redo`], [`Self::undo`], and [`Self::reconstruct_clog`] in order.
     ///
     /// # Errors
     ///
@@ -506,6 +563,7 @@ impl RecoveryManager {
 
         // 3. Phase 1: Analysis
         let (att, dpt, redo_lsn) = self.analyze(&records, start_lsn);
+        let losers = att.clone();
 
         // 4. Phase 2: Redo (Repeating History)
         self.redo(&records, redo_lsn, &dpt)?;
@@ -513,9 +571,18 @@ impl RecoveryManager {
         // 5. Phase 3: Undo (Rolling Back Loser Transactions)
         self.undo(&records, att)?;
 
+        // 6. Phase 4: Reconstruct CLOG statuses
+        self.reconstruct_clog(&records, &losers)?;
+
         Ok(())
     }
 
+    /// Flushes OS buffers to disk (`fsync`) for every relation file in `file_ids`
+    /// that exists in `file_registry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if opening or syncing any relation file fails.
     pub fn sync_files(&self, file_ids: &HashSet<u32>) -> Result<(), StorageError> {
         for &file_id in file_ids {
             if let Some(file_path) = self.file_registry.get_path(file_id) {
