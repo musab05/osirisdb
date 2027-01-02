@@ -5,13 +5,17 @@ use std::{
     sync::{Mutex, RwLock},
 };
 
-use crate::storage::StorageError;
+use crate::storage::{StorageError, transaction::transaction::NO_TXN_ID};
 
+/// Two-bit commit status stored per transaction in [`TransactionStatusStore`].
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransactionCommitStatus {
+    /// Transaction is currently active or its final outcome is unknown.
     InProgress = 0b00,
+    /// Transaction has durably committed.
     Committed = 0b01,
+    /// Transaction was aborted or rolled back during recovery.
     Aborted = 0b10,
 }
 
@@ -25,11 +29,15 @@ impl From<u8> for TransactionCommitStatus {
     }
 }
 
+/// Commit log (CLOG) mapping `txn_id` to its 2-bit [`TransactionCommitStatus`].
+///
+/// Packs 4 transaction statuses per byte in an in-memory buffer and, when
+/// opened via [`Self::open_or_create`], persists updates directly to disk.
 pub struct TransactionStatusStore {
-    /// In memory bytes array or page buffer mapping txn_id to status bits.
-    /// Can starts as a concurrent memory array or file backed buffer.
+    /// In-memory byte array packing 4 transaction statuses per byte.
     status_bytes: RwLock<Vec<u8>>,
 
+    /// Backing `.clog` file path, or `None` for ephemeral in-memory stores.
     file_path: Option<PathBuf>,
 
     /// Cached writable handle to `file_path` so `set_status` avoids re-opening the file on every call.
@@ -37,6 +45,7 @@ pub struct TransactionStatusStore {
 }
 
 impl TransactionStatusStore {
+    /// Creates an ephemeral, in-memory-only [`TransactionStatusStore`] (used in unit tests).
     pub fn new() -> Self {
         Self {
             status_bytes: RwLock::new(Vec::new()),
@@ -45,13 +54,20 @@ impl TransactionStatusStore {
         }
     }
 
-    /// Sets teh status of transaction `txn_id`
+    /// Sets the status of transaction `txn_id` and persists the updated byte if file-backed.
+    ///
+    /// Calls with `txn_id == NO_TXN_ID` (`0`) are ignored. Syncs the `.clog` file
+    /// on `Committed` and `Aborted` transitions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if seeking, writing, or syncing the `.clog` file fails.
     pub fn set_status(
         &self,
         txn_id: u64,
         status: TransactionCommitStatus,
     ) -> Result<(), StorageError> {
-        if txn_id == 0 {
+        if txn_id == NO_TXN_ID {
             return Ok(());
         }
 
@@ -86,9 +102,12 @@ impl TransactionStatusStore {
         Ok(())
     }
 
-    /// Read the status of transaction `txn_id`
+    /// Reads the commit status of transaction `txn_id`.
+    ///
+    /// Returns [`TransactionCommitStatus::Committed`] for [`NO_TXN_ID`] (`0`, bootstrap/frozen)
+    /// and [`TransactionCommitStatus::InProgress`] for any `txn_id` beyond the current buffer.
     pub fn get_status(&self, txn_id: u64) -> TransactionCommitStatus {
-        if txn_id == 0 {
+        if txn_id == NO_TXN_ID {
             return TransactionCommitStatus::Committed; // txn 0 = bootstrap/frozen
         }
 
@@ -104,6 +123,12 @@ impl TransactionStatusStore {
         TransactionCommitStatus::from(raw)
     }
 
+    /// Opens an existing `.clog` file at `path` or creates a new one, loading
+    /// all persisted transaction statuses into memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if reading or opening `path` fails.
     pub fn open_or_create(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
         let status_bytes = if path.exists() {
@@ -123,6 +148,8 @@ impl TransactionStatusStore {
         })
     }
 
+    /// Returns the highest `txn_id` with a non-zero (`Committed` or `Aborted`)
+    /// status recorded in the CLOG, or `0` if none exist.
     pub fn max_txn_id(&self) -> u64 {
         let status_bytes = self.status_bytes.read().unwrap();
 

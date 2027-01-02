@@ -65,6 +65,10 @@ impl SystemCatalog {
         Ok(TableHeap::from_buffer_pool(Arc::new(Mutex::new(pool))))
     }
 
+    fn flush_heap(heap: &TableHeap) -> Result<(), StorageError> {
+        heap.buffer_pool_handle().lock().unwrap().flush_all(None)
+    }
+
     // ── Writers ──────────────────────────────────────────────────────────────
 
     pub fn write_database(
@@ -98,8 +102,10 @@ impl SystemCatalog {
             Value::Boolean(entry.is_template),
         ];
 
-        self.heap("osiris_database")?
-            .insert_tuple(&schema, &row, interner, None, None)
+        let mut heap = self.heap("osiris_database")?;
+        let rid = heap.insert_tuple(&schema, &row, interner, None, None)?;
+        Self::flush_heap(&heap)?;
+        Ok(rid)
     }
 
     pub fn write_schema(
@@ -114,8 +120,10 @@ impl SystemCatalog {
             Value::String(entry.owner),
             Value::String(entry.database),
         ];
-        self.heap("osiris_namespace")?
-            .insert_tuple(&schema, &row, interner, None, None)
+        let mut heap = self.heap("osiris_namespace")?;
+        let rid = heap.insert_tuple(&schema, &row, interner, None, None)?;
+        Self::flush_heap(&heap)?;
+        Ok(rid)
     }
 
     pub fn write_table(
@@ -132,8 +140,9 @@ impl SystemCatalog {
             Value::String(interner.intern(schema_name)),
             Value::String(interner.intern(db)),
         ];
-        self.heap("osiris_class")?
-            .insert_tuple(&class_schema, &class_row, interner, None, None)?;
+        let mut class_heap = self.heap("osiris_class")?;
+        class_heap.insert_tuple(&class_schema, &class_row, interner, None, None)?;
+        Self::flush_heap(&class_heap)?;
 
         let attr_schema = osiris_attribute_schema(interner);
         let mut attr_heap = self.heap("osiris_attribute")?;
@@ -151,6 +160,7 @@ impl SystemCatalog {
             ];
             attr_heap.insert_tuple(&attr_schema, &attr_row, interner, None, None)?;
         }
+        Self::flush_heap(&attr_heap)?;
         Ok(())
     }
 

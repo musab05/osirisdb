@@ -7,6 +7,15 @@ pub enum TransactionState {
     Aborted,
 }
 
+/// Sentinel transaction ID for WAL records and tuples written without an
+/// active [`Transaction`] object (e.g. checkpoints, bootstrap/frozen tuples,
+/// or non-transactional `TableHeap` writes with `txn = None`).
+///
+/// - Treated as `Committed` in [`TransactionStatusStore`].
+/// - Replayed during ARIES `redo` for physical durability.
+/// - Never added to the Active Transaction Table (`att`) or rolled back in `undo`.
+pub const NO_TXN_ID: u64 = 0;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transaction {
     /// Unique monotonically increasing transaction ID.

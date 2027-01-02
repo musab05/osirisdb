@@ -119,17 +119,35 @@ impl TransactionManager {
         let mut txn = Transaction::new(txn_id);
         txn.last_lsn = lsn.0;
 
-        // Insert into Active Transaction Table
-        self.active_txns.lock().unwrap().insert(txn_id, txn.clone());
-
         // mark as InProgress in CLOG
         self.clog
             .set_status(txn_id, TransactionCommitStatus::InProgress)?;
 
+        // Insert into Active Transaction Table
+        self.active_txns.lock().unwrap().insert(txn_id, txn.clone());
+
         Ok(txn)
     }
 
+    fn ensure_active(&self, txn: &Transaction, action: &str) -> Result<(), StorageError> {
+        if txn.status != TransactionState::Active {
+            return Err(StorageError::WalError(format!(
+                "cannot {} transaction {} in state {:?}",
+                action, txn.txn_id, txn.status
+            )));
+        }
+        let is_active = self.active_txns.lock().unwrap().contains_key(&txn.txn_id);
+        if !is_active || self.clog.get_status(txn.txn_id) != TransactionCommitStatus::InProgress {
+            return Err(StorageError::WalError(format!(
+                "cannot {} transaction {} because it is no longer active",
+                action, txn.txn_id
+            )));
+        }
+        Ok(())
+    }
+
     pub fn commit(&self, txn: &mut Transaction) -> Result<(), StorageError> {
+        self.ensure_active(txn, "commit")?;
         // Creating COMMIT log record, chaining prev_lsn to txn's last record
         let mut record = WalRecord {
             lsn: 0,
@@ -146,29 +164,30 @@ impl TransactionManager {
 
         // Append to WAL
         let lsn = self.log_manager.append_record(&mut record)?;
-        txn.last_lsn = lsn.0;
 
         // DURABILITY: wait until the commit record is fsynced to disk
         //      This is where Group Commit kicks in - multiple committing txns
         //      will all block here and be woken by one fync from the flusher thread
         self.log_manager.wait_for_flush(lsn.0)?;
-
-        self.lock_manager.release_all(txn)?;
-
-        // Update transaction status
-        txn.status = TransactionState::Committed;
+        txn.last_lsn = lsn.0;
 
         // Record committed status in CLOG
         self.clog
             .set_status(txn.txn_id, TransactionCommitStatus::Committed)?;
 
+        // Update transaction status
+        txn.status = TransactionState::Committed;
+
         // Remove from Active Transaction Table
         self.active_txns.lock().unwrap().remove(&txn.txn_id);
+
+        self.lock_manager.release_all(txn)?;
 
         Ok(())
     }
 
     pub fn abort(&self, txn: &mut Transaction) -> Result<(), StorageError> {
+        self.ensure_active(txn, "abort")?;
         // Flush buffered WAL records so backward chain traversal sees all of this txn's records
         self.log_manager.flush()?;
 
@@ -350,22 +369,22 @@ impl TransactionManager {
 
         // Append to WAL and wait until the ABORT record is durably flushed
         let lsn = self.log_manager.append_record(&mut record)?;
-        txn.last_lsn = lsn.0;
         self.log_manager.wait_for_flush(lsn.0)?;
-
-        // 2PL: release all locks only after the ABORT record is durably in the WAL,
-        // ensuring no other transaction sees a partially-aborted state.
-        self.lock_manager.release_all(txn)?;
-
-        // Update transaction status
-        txn.status = TransactionState::Aborted;
+        txn.last_lsn = lsn.0;
 
         // Record aborted status in CLOG
         self.clog
             .set_status(txn.txn_id, TransactionCommitStatus::Aborted)?;
 
+        // Update transaction status
+        txn.status = TransactionState::Aborted;
+
         // Remove from Active Transaction Table
         self.active_txns.lock().unwrap().remove(&txn.txn_id);
+
+        // 2PL: release all locks only after the ABORT record and CLOG are durable,
+        // ensuring no other transaction sees a partially-aborted state.
+        self.lock_manager.release_all(txn)?;
 
         Ok(())
     }

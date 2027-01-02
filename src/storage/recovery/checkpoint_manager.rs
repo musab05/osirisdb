@@ -8,6 +8,7 @@ use std::{
 use crate::storage::{
     BufferPool, StorageError, TransactionManager, WalManager,
     recovery::checkpoint_data::CheckpointData,
+    transaction::transaction::NO_TXN_ID,
     wal::wal_record::{WalRecord, WalRecordType},
 };
 
@@ -68,7 +69,7 @@ impl CheckpointManager {
         let mut begin_record = WalRecord {
             lsn: 0,
             prev_lsn: 0,
-            txn_id: 0,
+            txn_id: NO_TXN_ID,
             record_type: WalRecordType::CheckpointBegin,
             file_id: 0,
             page_id: 0,
@@ -102,7 +103,7 @@ impl CheckpointManager {
         let mut end_record = WalRecord {
             lsn: 0,
             prev_lsn: 0,
-            txn_id: 0,
+            txn_id: NO_TXN_ID,
             record_type: WalRecordType::CheckpointEnd,
             file_id: 0,
             page_id: 0,

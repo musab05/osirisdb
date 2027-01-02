@@ -173,6 +173,9 @@ fn bench_run(n: usize) {
         );
     }
 
+    if let Some(storage) = &mut executor.storage {
+        storage.shutdown().expect("shutdown storage");
+    }
     let _ = std::fs::remove_dir_all("./bench_data");
 }
 

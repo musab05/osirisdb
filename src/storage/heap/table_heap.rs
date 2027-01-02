@@ -15,7 +15,7 @@ use crate::{
             lock::{
                 lock_manager::LockManager, lock_mode::RowLockMode, lock_resource::LockResource,
             },
-            transaction::Transaction,
+            transaction::{NO_TXN_ID, Transaction},
         },
         tuple::{
             record_id::RecordId,
@@ -100,7 +100,7 @@ impl TableHeap {
         let (payload_bytes, has_toast) =
             serialize_tuple_with_toast(schema, values, interner, self.toast_file.as_mut())?;
 
-        let txn_id = txn.as_ref().map(|t| t.txn_id).unwrap_or(0);
+        let txn_id = txn.as_ref().map(|t| t.txn_id).unwrap_or(NO_TXN_ID);
         let header = TupleHeader::new(
             txn_id,
             0,
@@ -143,7 +143,7 @@ impl TableHeap {
                 // Pulling txn_id and prev_lsn from the transaction or suing defaults
                 let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
                     Some(pair) => pair,
-                    None => (0, 0),
+                    None => (NO_TXN_ID, 0),
                 };
                 let mut record = WalRecord {
                     lsn: 0,
@@ -189,7 +189,7 @@ impl TableHeap {
             if let Some(lm) = log_manager {
                 let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
                     Some(pair) => pair,
-                    None => (0, 0),
+                    None => (NO_TXN_ID, 0),
                 };
                 let mut record = WalRecord {
                     lsn: 0,
@@ -341,7 +341,7 @@ impl TableHeap {
         if let Some(lm) = log_manager {
             let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
                 Some(pair) => pair,
-                None => (0, 0),
+                None => (NO_TXN_ID, 0),
             };
 
             let mut record = WalRecord {
@@ -417,7 +417,7 @@ impl TableHeap {
         if let Some(lm) = log_manager {
             let (txn_id, prev_lsn) = match txn.as_ref().map(|t| (t.txn_id, t.last_lsn)) {
                 Some(pair) => pair,
-                None => (0, 0),
+                None => (NO_TXN_ID, 0),
             };
 
             let mut record = WalRecord {

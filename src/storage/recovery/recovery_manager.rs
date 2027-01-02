@@ -10,6 +10,7 @@ use std::{
 use crate::storage::{
     CheckpointData, FileRegistry, RelationFile, StorageError, TransactionCommitStatus,
     TransactionStatusStore, WalManager,
+    transaction::transaction::NO_TXN_ID,
     wal::wal_record::{WalRecord, WalRecordType},
 };
 
@@ -176,30 +177,38 @@ impl RecoveryManager {
 
             match record.record_type {
                 WalRecordType::Begin => {
-                    // Transaction statrted Add to ATT: txn_id -> record.lsn
-                    att.insert(record.txn_id, record.lsn);
+                    if record.txn_id != NO_TXN_ID {
+                        // Transaction statrted Add to ATT: txn_id -> record.lsn
+                        att.insert(record.txn_id, record.lsn);
+                    }
                 }
                 WalRecordType::Commit | WalRecordType::Abort => {
                     // Transaction finished Remove from ATT
                     att.remove(&record.txn_id);
                 }
                 WalRecordType::Insert | WalRecordType::Update | WalRecordType::Delete => {
-                    // Update ATT: transaction's latest LSN is this record
-                    att.insert(record.txn_id, record.lsn);
+                    if record.txn_id != NO_TXN_ID {
+                        // Update ATT: transaction's latest LSN is this record
+                        att.insert(record.txn_id, record.lsn);
+                    }
 
                     // Update DPT: If this page isn't in DPT yet, set rec_lsn to this record's LSN
                     let page_key = (record.file_id, record.page_id);
                     dpt.entry(page_key).or_insert(record.lsn);
                 }
                 WalRecordType::Compensation => {
-                    // CLR record: update txn's last_lsn
-                    att.insert(record.txn_id, record.lsn);
+                    if record.txn_id != NO_TXN_ID {
+                        // CLR record: update txn's last_lsn
+                        att.insert(record.txn_id, record.lsn);
+                    }
                 }
                 WalRecordType::CheckpointEnd => {
                     // Load snapshot of active transactions and dirty pages from after_image!
                     if let Ok(ckpt_data) = CheckpointData::deserialize(&record.after_image) {
                         for (txn_id, last_lsn) in ckpt_data.active_txns {
-                            att.entry(txn_id).or_insert(last_lsn);
+                            if txn_id != NO_TXN_ID {
+                                att.entry(txn_id).or_insert(last_lsn);
+                            }
                         }
                         for ((file_id, page_id), rec_lsn) in ckpt_data.dirty_pages {
                             dpt.entry((file_id, page_id)).or_insert(rec_lsn);
